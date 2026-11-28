@@ -4,6 +4,7 @@ export interface ContextMenuItem {
   label: string;
   action: () => void;
   disabled?: boolean;
+  title?: string;
 }
 
 let activeMenu: HTMLElement | null = null;
@@ -20,9 +21,17 @@ export function showContextMenu(x: number, y: number, items: ContextMenuItem[]):
   for (const it of items) {
     const li = document.createElement("li");
     li.textContent = it.label;
+    if (it.title) li.title = it.title;
     if (it.disabled) {
+      // 保留指针事件以显示禁用原因 tooltip，同时用内联背景和 mousedown 拦截禁用交互。
+      li.setAttribute("aria-disabled", "true");
       li.style.opacity = "0.4";
-      li.style.pointerEvents = "none";
+      li.style.cursor = "not-allowed";
+      li.style.background = "transparent";
+      li.addEventListener("mousedown", (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+      });
     } else {
       li.addEventListener("mousedown", (e) => {
         e.stopPropagation();

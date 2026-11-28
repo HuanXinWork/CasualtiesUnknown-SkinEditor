@@ -32,6 +32,8 @@ import type {
   LayerTransform,
   LoadImageResult,
   LoadPartResult,
+  MergeLayersMode,
+  MergeLayersParams,
   MotionCaptureMeta,
   MotionCaptureResult,
   MotionCompositeParams,
@@ -460,6 +462,18 @@ export function setActiveLayer(partId: string, layerIndex: number): Promise<Laye
     });
   }
   return httpPost<LayersSnapshot>("/api/layer/active", { partId, layerIndex });
+}
+
+export function mergeLayers(
+  partId: string,
+  mode: MergeLayersMode,
+  layerId?: string,
+): Promise<LayersSnapshot> {
+  const payload: MergeLayersParams = layerId ? { partId, mode, layerId } : { partId, mode };
+  if (getRuntimeMode() === "tauri") {
+    return tauriInvoke<LayersSnapshot>("api_mergeLayers", { params: payload });
+  }
+  return httpPost<LayersSnapshot>("/api/mergeLayers", payload);
 }
 
 export function getLayers(partId: string): Promise<LayersSnapshot> {

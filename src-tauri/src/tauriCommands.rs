@@ -13,12 +13,12 @@ use crate::apiLayer::{
     DeletePartParams, EraserParams, ExportSkinPackParams, ExportSkinPackResult, FillParams,
     GetBaseSizeParams, GetBaseSizeResult, GradientParams, ImportSkinPackParams, LayerOpacityParams,
     LayerVisibilityParams, LayersSnapshot, LoadPartParams, LoadPartResult, LoadZonesParams,
-    LoadZonesResult, MotionCaptureListParams, MotionCaptureMeta, MotionCaptureResult,
-    MotionCompositeParams, MotionCompositeResult, PartIdParams, PartsParams, RemoveLayerParams,
-    ReorderLayersParams, ResizeCanvasParams, ResizeCanvasResult, ResizePartParams,
-    ResizePartResult, SaveAccessoryConfigParams,
-    SaveBloodConfigParams, SavePartParams, SaveWingsConfigParams, SaveWorkspaceParams,
-    SaveZonesParams, SetAccessoryEnabledParams, SetActiveLayerParams, SetAssemblyOverrideParams,
+    LoadZonesResult, MergeLayersParams, MotionCaptureListParams, MotionCaptureMeta,
+    MotionCaptureResult, MotionCompositeParams, MotionCompositeResult, PartIdParams, PartsParams,
+    RemoveLayerParams, ReorderLayersParams, ResizeCanvasParams, ResizeCanvasResult,
+    ResizePartParams, ResizePartResult, SaveAccessoryConfigParams, SaveBloodConfigParams,
+    SavePartParams, SaveWingsConfigParams, SaveWorkspaceParams, SaveZonesParams,
+    SetAccessoryEnabledParams, SetActiveLayerParams, SetAssemblyOverrideParams,
     SetLayerTransformParams, SkinsParams, SoftBrushParams, WingsConfig, WingsConfigPathParams,
     WorkspacePathParams, WorkspaceResult,
 };
@@ -295,6 +295,14 @@ pub fn api_setActiveLayer(
     params: SetActiveLayerParams,
 ) -> Result<LayersSnapshot, String> {
     api.setActiveLayer(params).map_err(toErrString)
+}
+
+#[tauri::command]
+pub fn api_mergeLayers(
+    api: State<'_, SharedApi>,
+    params: MergeLayersParams,
+) -> Result<LayersSnapshot, String> {
+    api.mergeLayers(params).map_err(toErrString)
 }
 
 #[tauri::command]

@@ -204,11 +204,12 @@ export function mountToolPanel(
     const promise = kind === "undo" ? apiUndo(currentPartId) : apiRedo(currentPartId);
     promise
       .then((diff) => {
-        // 将 diff 与画布尺寸版本号合并在单次 setState 内，避免预览区因连续通知重复合成。
+        const curState = sessionStore.getState();
+        // 将 diff、画布尺寸版本号与图层结构版本号合并在单次 setState 内，避免预览区与画布因连续通知重复合成。
         const resizedPatch =
           diff.resized && diff.canvasWidth && diff.canvasHeight
             ? {
-                canvasSizeVersion: (sessionStore.getState().canvasSizeVersion ?? 0) + 1,
+                canvasSizeVersion: (curState.canvasSizeVersion ?? 0) + 1,
                 lastResizedCanvas: {
                   partId: currentPartId,
                   width: diff.canvasWidth,
@@ -216,6 +217,11 @@ export function mountToolPanel(
                 },
               }
             : {};
+        const layersPatch = diff.layersChanged
+          ? {
+              layerSnapshotVersion: (curState.layerSnapshotVersion ?? 0) + 1,
+            }
+          : {};
         sessionStore.setState({
           lastAppliedDiff: {
             partId: currentPartId,
@@ -223,6 +229,7 @@ export function mountToolPanel(
             phase: kind === "undo" ? "before" : "after",
           },
           ...resizedPatch,
+          ...layersPatch,
         });
         markPartDirty(currentPartId);
         pushHistoryRecord({
@@ -461,7 +468,7 @@ function mountHistoryPopover(triggerBtn: HTMLElement): () => void {
       const rectSpan = document.createElement("span");
       rectSpan.className = "mono";
       rectSpan.style.cssText = "opacity:0.5;font-size:11px;";
-      rectSpan.textContent = `${r.rectW}×${r.rectH}`;
+      rectSpan.textContent = r.rectW > 0 && r.rectH > 0 ? `${r.rectW}×${r.rectH}` : "";
 
       row.append(timeSpan, toolSpan, rectSpan);
       popover.appendChild(row);

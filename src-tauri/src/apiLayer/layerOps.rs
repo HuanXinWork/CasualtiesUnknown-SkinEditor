@@ -1,15 +1,15 @@
-// 图层增删、显隐、不透明度、重排、跨部件复制与预览变换烘焙。
+// 图层增删、显隐、不透明度、重排、合并、跨部件复制与预览变换烘焙。
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use crate::historyManager::{HistoryEntry, PixelDiff};
+use crate::historyManager::{HistoryEntry, LayerSnapshot, LayersStateSnapshot, PixelDiff};
 use crate::imageOps::{self, Layer};
 
 use super::types::{
     AddLayerParams, ApiError, CopyLayerToPartParams, LayerMeta, LayerOpacityParams,
-    LayerVisibilityParams, LayersSnapshot, PartIdParams, RemoveLayerParams, ReorderLayersParams,
-    SetActiveLayerParams, SetLayerTransformParams,
+    LayerVisibilityParams, LayersSnapshot, MergeLayersMode, MergeLayersParams, PartIdParams,
+    RemoveLayerParams, ReorderLayersParams, SetActiveLayerParams, SetLayerTransformParams,
 };
 use super::{
     emptyPixelDiff, finalizePendingStroke, lockSessions, notLoaded, nowMillis, PartSession,
@@ -275,6 +275,156 @@ pub(super) fn setActiveLayer(
     Ok(snapshot(session))
 }
 
+pub(super) fn mergeLayers(
+    sessionsMutex: &Mutex<HashMap<String, PartSession>>,
+    params: MergeLayersParams,
+) -> Result<LayersSnapshot, ApiError> {
+    let mut sessions = lockSessions(sessionsMutex)?;
+    let session = sessions
+        .get_mut(&params.partId)
+        .ok_or_else(|| notLoaded(&params.partId))?;
+    finalizePendingStroke(session);
+    if session.state.layers.len() < 2 {
+        return Err(ApiError {
+            code: "cannot_merge_layers".into(),
+            message: "at least 2 layers are required to merge".into(),
+        });
+    }
+
+    let (width, height) = (session.state.width, session.state.height);
+    let beforeActiveIndex = session.activeLayerIndex;
+    let beforeLayers = captureLayerSnapshots(&session.state.layers);
+
+    match params.mode {
+        MergeLayersMode::Down => {
+            let upperIdx = match params.layerId.as_deref() {
+                Some(id) => findLayerIndex(&session.state.layers, id)?,
+                None => {
+                    if session.activeLayerIndex >= session.state.layers.len() {
+                        return Err(ApiError {
+                            code: "invalid_layer_index".into(),
+                            message: format!(
+                                "active layer index {} out of range (len {})",
+                                session.activeLayerIndex,
+                                session.state.layers.len()
+                            ),
+                        });
+                    }
+                    session.activeLayerIndex
+                }
+            };
+            if upperIdx == 0 {
+                return Err(ApiError {
+                    code: "cannot_merge_bottom_layer".into(),
+                    message: "cannot merge down the bottom layer".into(),
+                });
+            }
+            let lowerIdx = upperIdx - 1;
+            if !session.state.layers[upperIdx].visible || !session.state.layers[lowerIdx].visible {
+                return Err(ApiError {
+                    code: "cannot_merge_hidden_layer".into(),
+                    message: "both target layer and layer below must be visible to merge down"
+                        .into(),
+                });
+            }
+            let merged = imageOps::mergeLayersPixels(
+                width,
+                height,
+                &[
+                    &session.state.layers[lowerIdx],
+                    &session.state.layers[upperIdx],
+                ],
+                true,
+            );
+            // 合并已按各自不透明度与变换烘焙到结果像素，目标层重置 opacity=255 避免二次衰减。
+            let lower = &mut session.state.layers[lowerIdx];
+            lower.pixels = merged;
+            lower.visible = true;
+            lower.opacity = 255;
+            session.state.layers.remove(upperIdx);
+            for layer in &mut session.state.layers {
+                layer.transform = None;
+            }
+            session.activeLayerIndex = lowerIdx;
+        }
+        MergeLayersMode::Visible => {
+            let visIndices: Vec<usize> = session
+                .state
+                .layers
+                .iter()
+                .enumerate()
+                .filter_map(|(i, l)| if l.visible { Some(i) } else { None })
+                .collect();
+            if visIndices.len() < 2 {
+                return Err(ApiError {
+                    code: "cannot_merge_layers".into(),
+                    message: "at least 2 visible layers are required to merge visible".into(),
+                });
+            }
+            let targetIdx = visIndices[0];
+            let visRefs: Vec<&Layer> = visIndices
+                .iter()
+                .map(|&i| &session.state.layers[i])
+                .collect();
+            let merged = imageOps::mergeLayersPixels(width, height, &visRefs, true);
+
+            let mut nextLayers = Vec::with_capacity(session.state.layers.len() - visIndices.len() + 1);
+            let mut nextActiveIdx = 0usize;
+            for (idx, mut layer) in session.state.layers.drain(..).enumerate() {
+                if idx == targetIdx {
+                    nextActiveIdx = nextLayers.len();
+                    layer.visible = true;
+                    layer.opacity = 255;
+                    layer.pixels = merged.clone();
+                    layer.transform = None;
+                    nextLayers.push(layer);
+                } else if !layer.visible {
+                    // 隐藏图层保留在原相对顺序中且像素不动，仅清理临时预览变换。
+                    layer.transform = None;
+                    nextLayers.push(layer);
+                }
+            }
+            session.state.layers = nextLayers;
+            session.activeLayerIndex = nextActiveIdx;
+        }
+        MergeLayersMode::All => {
+            let visRefs: Vec<&Layer> = session
+                .state
+                .layers
+                .iter()
+                .filter(|l| l.visible)
+                .collect();
+            let merged = imageOps::mergeLayersPixels(width, height, &visRefs, true);
+            let base = &session.state.layers[0];
+            let flattened = Layer {
+                id: base.id.clone(),
+                name: base.name.clone(),
+                visible: true,
+                opacity: 255,
+                pixels: merged,
+                transform: None,
+            };
+            session.state.layers = vec![flattened];
+            session.activeLayerIndex = 0;
+        }
+    }
+
+    let afterLayers = captureLayerSnapshots(&session.state.layers);
+    let afterActiveIndex = session.activeLayerIndex;
+    session.history.push(HistoryEntry::layersState(
+        LayersStateSnapshot {
+            width,
+            height,
+            beforeLayers,
+            beforeActiveIndex,
+            afterLayers,
+            afterActiveIndex,
+        },
+        nowMillis(),
+    ));
+    Ok(snapshot(session))
+}
+
 pub(super) fn getLayers(
     sessionsMutex: &Mutex<HashMap<String, PartSession>>,
     params: PartIdParams,
@@ -284,6 +434,19 @@ pub(super) fn getLayers(
         .get(&params.partId)
         .ok_or_else(|| notLoaded(&params.partId))?;
     Ok(snapshot(session))
+}
+
+fn captureLayerSnapshots(layers: &[Layer]) -> Vec<LayerSnapshot> {
+    layers
+        .iter()
+        .map(|l| LayerSnapshot {
+            id: l.id.clone(),
+            name: l.name.clone(),
+            visible: l.visible,
+            opacity: l.opacity,
+            pixels: l.pixels.clone(),
+        })
+        .collect()
 }
 
 fn snapshot(session: &PartSession) -> LayersSnapshot {

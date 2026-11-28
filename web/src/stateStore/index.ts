@@ -39,6 +39,7 @@ export interface HistoryRecord {
     | "softBrush"
     | "transform"
     | "resizeCanvas"
+    | "mergeLayers"
     | "undo"
     | "redo";
   rectW: number;

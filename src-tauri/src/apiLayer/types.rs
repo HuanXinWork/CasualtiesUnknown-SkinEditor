@@ -283,6 +283,22 @@ pub struct SetActiveLayerParams {
     pub layerIndex: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MergeLayersMode {
+    Down,
+    Visible,
+    All,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MergeLayersParams {
+    pub partId: String,
+    pub mode: MergeLayersMode,
+    #[serde(default)]
+    pub layerId: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LayerMeta {
     pub id: String,
@@ -603,6 +619,7 @@ pub trait ApiLayer: Send + Sync + 'static {
     fn setLayerOpacity(&self, params: LayerOpacityParams) -> Result<LayersSnapshot, ApiError>;
     fn reorderLayers(&self, params: ReorderLayersParams) -> Result<LayersSnapshot, ApiError>;
     fn setActiveLayer(&self, params: SetActiveLayerParams) -> Result<LayersSnapshot, ApiError>;
+    fn mergeLayers(&self, params: MergeLayersParams) -> Result<LayersSnapshot, ApiError>;
     fn getLayers(&self, params: PartIdParams) -> Result<LayersSnapshot, ApiError>;
     fn getCompositeImage(&self, params: CompositeParams) -> Result<CompositeResult, ApiError>;
     fn getWorkspace(&self, params: WorkspacePathParams) -> Result<WorkspaceResult, ApiError>;

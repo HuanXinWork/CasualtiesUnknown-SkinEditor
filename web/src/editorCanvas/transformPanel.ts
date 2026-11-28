@@ -7,7 +7,6 @@ import {
   type LayerTransform,
 } from "../apiClient";
 import {
-  bumpLayerSnapshotVersion,
   markPartDirty,
   pushHistoryRecord,
   sessionStore,
@@ -57,6 +56,16 @@ export function mountTransformControls(container: HTMLElement): () => void {
   let activeLayerId: string | null = null;
   let activePartId: string | null = null;
   let querySeq = 0;
+  let lastPartId = sessionStore.getState().currentPartId;
+  let lastLayerVer = sessionStore.getState().layerSnapshotVersion ?? 0;
+  let lastDiffRef = sessionStore.getState().lastAppliedDiff;
+
+  // 本面板自身发起的预览/应用/取消递增版本号时提前同步游标，避免订阅回调误重置当前输入值。
+  function bumpSelfLayerVer(): void {
+    const next = (sessionStore.getState().layerSnapshotVersion ?? 0) + 1;
+    lastLayerVer = next;
+    sessionStore.setState({ layerSnapshotVersion: next });
+  }
 
   function applyTexts(): void {
     labelEl.textContent = t("transform.label");
@@ -92,7 +101,7 @@ export function mountTransformControls(container: HTMLElement): () => void {
     const layerId = activeLayerId;
     const payload = isIdentity(tf) ? null : { ...tf };
     setLayerTransform(partId, layerId, payload)
-      .then(() => bumpLayerSnapshotVersion())
+      .then(() => bumpSelfLayerVer())
       .catch((e: ApiError) => console.warn(`[transform] setLayerTransform failed: ${e?.message ?? String(e)}`));
   }
 
@@ -164,7 +173,7 @@ export function mountTransformControls(container: HTMLElement): () => void {
         markPartDirty(partId);
         pushHistoryRecord({ partId, tool: "transform", rectW: diff.width, rectH: diff.height });
         sessionStore.setState({ lastAppliedDiff: { partId, diff, phase: "after" } });
-        bumpLayerSnapshotVersion();
+        bumpSelfLayerVer();
         showToast(t("transform.appliedToast"), "info");
       })
       .catch((e: ApiError) => showToast(e?.message ?? String(e), "error"));
@@ -180,7 +189,7 @@ export function mountTransformControls(container: HTMLElement): () => void {
       const partId = activePartId;
       const layerId = activeLayerId;
       setLayerTransform(partId, layerId, null)
-        .then(() => bumpLayerSnapshotVersion())
+        .then(() => bumpSelfLayerVer())
         .catch(() => undefined);
     }
   }
@@ -221,14 +230,25 @@ export function mountTransformControls(container: HTMLElement): () => void {
       .catch(() => undefined);
   }
 
-  let lastPartId = sessionStore.getState().currentPartId;
-  let lastLayerVer = sessionStore.getState().layerSnapshotVersion ?? 0;
   const unsub = sessionStore.subscribe(() => {
     const st = sessionStore.getState();
     const ver = st.layerSnapshotVersion ?? 0;
+    const diffChanged = st.lastAppliedDiff !== lastDiffRef;
+    lastDiffRef = st.lastAppliedDiff;
     if (st.currentPartId !== lastPartId || ver !== lastLayerVer) {
+      const partChanged = st.currentPartId !== lastPartId;
       lastPartId = st.currentPartId;
       lastLayerVer = ver;
+      // 外部触发图层快照变更（如合并图层、撤销/重做合并）时同步清空未提交变换 UI；
+      // 若为撤销/重做 layersChanged，后端已清除全部临时变换，仅重置本地输入即可。
+      if (!partChanged && !isIdentity(tf)) {
+        if (diffChanged && st.lastAppliedDiff?.diff.layersChanged) {
+          tf = identity();
+          syncInputs();
+        } else {
+          resetPreview();
+        }
+      }
       refreshActiveLayer();
     }
   });

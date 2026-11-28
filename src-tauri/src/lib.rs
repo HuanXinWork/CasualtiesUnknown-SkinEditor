@@ -201,6 +201,7 @@ pub fn runDesktop() {
             tauriCommands::api_setLayerOpacity,
             tauriCommands::api_reorderLayers,
             tauriCommands::api_setActiveLayer,
+            tauriCommands::api_mergeLayers,
             tauriCommands::api_getLayers,
             tauriCommands::api_getCompositeImage,
             tauriCommands::api_getWorkspace,

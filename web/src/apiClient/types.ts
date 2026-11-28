@@ -75,6 +75,7 @@ export interface PixelDiff {
   canvasWidth?: number;
   canvasHeight?: number;
   resized?: boolean;
+  layersChanged?: boolean;
 }
 
 export interface BrushParams {
@@ -176,6 +177,14 @@ export interface LayerMeta {
 export interface LayersSnapshot {
   layers: LayerMeta[];
   activeLayerIndex: number;
+}
+
+export type MergeLayersMode = "down" | "visible" | "all";
+
+export interface MergeLayersParams {
+  partId: string;
+  mode: MergeLayersMode;
+  layerId?: string;
 }
 
 export type HeadVariant =

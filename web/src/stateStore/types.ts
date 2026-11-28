@@ -153,6 +153,7 @@ export interface PixelDiff {
   canvasWidth?: number;
   canvasHeight?: number;
   resized?: boolean;
+  layersChanged?: boolean;
 }
 
 export interface AssemblyTable {

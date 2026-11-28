@@ -12,6 +12,8 @@ mod zoneRender;
 #[cfg(test)]
 mod compositeTests;
 #[cfg(test)]
+mod mergeLayersTests;
+#[cfg(test)]
 mod resizeCanvasTests;
 #[cfg(test)]
 mod tests;
@@ -379,6 +381,10 @@ impl ApiLayer for CoreApi {
 
     fn setActiveLayer(&self, params: SetActiveLayerParams) -> Result<LayersSnapshot, ApiError> {
         layerOps::setActiveLayer(&self.sessions, params)
+    }
+
+    fn mergeLayers(&self, params: MergeLayersParams) -> Result<LayersSnapshot, ApiError> {
+        layerOps::mergeLayers(&self.sessions, params)
     }
 
     fn getLayers(&self, params: PartIdParams) -> Result<LayersSnapshot, ApiError> {

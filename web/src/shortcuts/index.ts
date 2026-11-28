@@ -16,6 +16,7 @@ export type ActionId =
   | "tool.pan"
   | "brush.larger"
   | "brush.smaller"
+  | "layer.mergeDown"
   | "panel.history"
   | "panel.settings";
 
@@ -33,6 +34,7 @@ export const ACTION_IDS: readonly ActionId[] = [
   "tool.pan",
   "brush.larger",
   "brush.smaller",
+  "layer.mergeDown",
   "panel.history",
   "panel.settings",
 ] as const;
@@ -51,6 +53,7 @@ export const DEFAULT_SHORTCUTS: Readonly<Record<ActionId, string>> = Object.free
   "tool.pan": "H",
   "brush.larger": "]",
   "brush.smaller": "[",
+  "layer.mergeDown": "Ctrl+E",
   "panel.history": "Ctrl+H",
   "panel.settings": "Ctrl+,",
 });

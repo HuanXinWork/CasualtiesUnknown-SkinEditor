@@ -4,6 +4,7 @@
 import {
   addLayer,
   getLayers,
+  mergeLayers,
   removeLayer,
   reorderLayers,
   setActiveLayer,
@@ -12,10 +13,14 @@ import {
   type ApiError,
   type LayerMeta,
   type LayersSnapshot,
+  type MergeLayersMode,
 } from "../apiClient";
-import { bumpLayerSnapshotVersion, markPartDirty, sessionStore } from "../stateStore";
+import { bumpLayerSnapshotVersion, markPartDirty, pushHistoryRecord, sessionStore } from "../stateStore";
 import { zonesStore } from "../stateStore/zonesStore";
 import { subscribeLang, t } from "../i18n";
+import { showContextMenu } from "../contextMenu";
+import { currentBindings, registerAction } from "../shortcuts";
+import { showToast } from "../toast";
 import { copyLayerToClipboard, hasLayerClipboard, pasteLayerToPart } from "./layerClipboard";
 import { createZoneInStore, refreshZoneSwatches, renderZonesList } from "./zoneEditor";
 
@@ -26,7 +31,10 @@ export function mountLayerPanel(container: HTMLElement, skinRoot: string): () =>
   let lastActiveZoneId = sessionStore.getState().activeZoneId;
   let lastLayerSnapshotVer = sessionStore.getState().layerSnapshotVersion ?? 0;
   let lastCanvasSizeVer = sessionStore.getState().canvasSizeVersion ?? 0;
+  let lastShortcutsRef = sessionStore.getState().shortcuts;
   let pendingPartId: string | null = lastPartId;
+  let fetchSeq = 0;
+  let merging = false;
   const expandedZoneIds = new Set<number>();
 
   container.classList.add("panel");
@@ -38,6 +46,8 @@ export function mountLayerPanel(container: HTMLElement, skinRoot: string): () =>
     `<button class="btn" data-role="paste-layer" title="">⎘</button>` +
     `<button class="btn" data-role="up">↑</button>` +
     `<button class="btn" data-role="down">↓</button>` +
+    `<button class="btn" data-role="merge-down" title="">⤓</button>` +
+    `<button class="btn" data-role="merge-menu" title="">▾</button>` +
     `<span class="mono" data-role="meta" style="margin-left:auto;opacity:0.7;"></span>` +
     `</div>` +
     `<div data-role="error" style="display:none;padding:6px 8px;color:#c00;border-bottom:1px solid rgba(var(--border-rgb),var(--border-opacity));"></div>` +
@@ -47,15 +57,49 @@ export function mountLayerPanel(container: HTMLElement, skinRoot: string): () =>
   const pasteLayerBtn = container.querySelector<HTMLButtonElement>('[data-role="paste-layer"]')!;
   const upBtn = container.querySelector<HTMLButtonElement>('[data-role="up"]')!;
   const downBtn = container.querySelector<HTMLButtonElement>('[data-role="down"]')!;
+  const mergeDownBtn = container.querySelector<HTMLButtonElement>('[data-role="merge-down"]')!;
+  const mergeMenuBtn = container.querySelector<HTMLButtonElement>('[data-role="merge-menu"]')!;
   const metaEl = container.querySelector<HTMLSpanElement>('[data-role="meta"]')!;
   const errorEl = container.querySelector<HTMLDivElement>('[data-role="error"]')!;
   const listEl = container.querySelector<HTMLUListElement>('[data-role="list"]')!;
+
+  function evalMergeDown(layers: LayerMeta[], targetIndex: number): { ok: boolean; reasonKey?: string } {
+    if (layers.length < 2) return { ok: false, reasonKey: "layerPanel.mergeSingleHint" };
+    if (targetIndex <= 0 || targetIndex >= layers.length) {
+      return { ok: false, reasonKey: "layerPanel.mergeBottomHint" };
+    }
+    if (!layers[targetIndex].visible || !layers[targetIndex - 1].visible) {
+      return { ok: false, reasonKey: "layerPanel.mergeHiddenHint" };
+    }
+    return { ok: true };
+  }
+
+  function updateMergeBtns(): void {
+    const zoneMode = sessionStore.getState().activeTool === "zoneBrush";
+    const partId = sessionStore.getState().currentPartId;
+    mergeDownBtn.style.display = zoneMode ? "none" : "";
+    mergeMenuBtn.style.display = zoneMode ? "none" : "";
+    const shortcut = currentBindings()["layer.mergeDown"];
+    const baseTitle = `${t("layerPanel.mergeDown")} (${shortcut})`;
+    mergeMenuBtn.title = t("layerPanel.mergeMenu");
+    if (zoneMode || !partId || !snapshot) {
+      mergeDownBtn.disabled = true;
+      mergeDownBtn.title = baseTitle;
+      mergeMenuBtn.disabled = true;
+      return;
+    }
+    const check = evalMergeDown(snapshot.layers, snapshot.activeLayerIndex);
+    mergeDownBtn.disabled = merging || !check.ok;
+    mergeDownBtn.title = check.ok || !check.reasonKey ? baseTitle : `${baseTitle} — ${t(check.reasonKey)}`;
+    mergeMenuBtn.disabled = merging || snapshot.layers.length < 2;
+  }
 
   function applyToolbarTexts(): void {
     addBtn.title = t("layerPanel.addLayer");
     upBtn.title = t("layerPanel.moveUp");
     downBtn.title = t("layerPanel.moveDown");
     pasteLayerBtn.title = t("layerClipboard.pasteLayer");
+    updateMergeBtns();
   }
   applyToolbarTexts();
 
@@ -76,6 +120,13 @@ export function mountLayerPanel(container: HTMLElement, skinRoot: string): () =>
     errorEl.textContent = msg;
   }
 
+  // 本面板自身递增版本号前先同步游标，避免 onSessionChange 冗余拉取 getLayers；
+  // 外部（如 toolPanel 撤销/重做 layersChanged）递增时仍会完整重拉。
+  function bumpSelfLayerVer(): void {
+    lastLayerSnapshotVer = (sessionStore.getState().layerSnapshotVersion ?? 0) + 1;
+    bumpLayerSnapshotVersion();
+  }
+
   function applySnapshot(next: LayersSnapshot, mutatedPartId?: string): void {
     if (mutatedPartId && sessionStore.getState().currentPartId !== mutatedPartId) return;
     snapshot = next;
@@ -84,8 +135,7 @@ export function mountLayerPanel(container: HTMLElement, skinRoot: string): () =>
       markPartDirty(mutatedPartId);
     }
     render();
-    bumpLayerSnapshotVersion();
-    lastLayerSnapshotVer = sessionStore.getState().layerSnapshotVersion ?? 0;
+    bumpSelfLayerVer();
   }
 
   function handleApiError(prefix: string, e: ApiError): void {
@@ -94,14 +144,99 @@ export function mountLayerPanel(container: HTMLElement, skinRoot: string): () =>
     showError(`${prefix}：${msg}`);
   }
 
+  function formatMergeError(err: ApiError): string {
+    switch (err?.code) {
+      case "cannot_merge_hidden_layer":
+        return t("layerPanel.errMergeHidden");
+      case "cannot_merge_bottom_layer":
+        return t("layerPanel.errMergeBottom");
+      case "cannot_merge_layers":
+        return t("layerPanel.errMergeInsufficient");
+      case "layer_not_found":
+        return t("layerPanel.errMergeLayerNotFound");
+      case "not_loaded":
+        return t("layerPanel.errMergeNotLoaded");
+      default:
+        return err?.message ?? String(err);
+    }
+  }
+
+  function runMerge(mode: MergeLayersMode, layerId?: string): void {
+    if (merging) return;
+    const state = sessionStore.getState();
+    const partId = state.currentPartId;
+    if (!partId || !snapshot || state.activeTool === "zoneBrush") return;
+    merging = true;
+    updateMergeBtns();
+    mergeLayers(partId, mode, layerId)
+      .then((next) => {
+        applySnapshot(next, partId);
+        pushHistoryRecord({ partId, tool: "mergeLayers", rectW: 0, rectH: 0 });
+        const doneKey =
+          mode === "down"
+            ? "layerPanel.mergeDownDone"
+            : mode === "visible"
+              ? "layerPanel.mergeVisibleDone"
+              : "layerPanel.mergeAllDone";
+        showToast(t(doneKey), "info");
+      })
+      .catch((err: ApiError) => {
+        const detail = formatMergeError(err);
+        handleApiError(t("layerPanel.errMerge"), { code: err?.code ?? "merge_failed", message: detail });
+        showToast(detail, "error");
+        if (err?.code === "layer_not_found") fetchSnapshot(partId);
+      })
+      .finally(() => {
+        merging = false;
+        updateMergeBtns();
+      });
+  }
+
+  function openMergeMenu(x: number, y: number, targetIndex: number, explicitLayerId?: string): void {
+    const state = sessionStore.getState();
+    if (!state.currentPartId || !snapshot || state.activeTool === "zoneBrush") return;
+    const layers = snapshot.layers;
+    const downCheck = evalMergeDown(layers, targetIndex);
+    const visibleCount = layers.filter((l) => l.visible).length;
+    const shortcut = currentBindings()["layer.mergeDown"];
+    showContextMenu(x, y, [
+      {
+        label: `${t("layerPanel.mergeDown")} (${shortcut})`,
+        disabled: merging || !downCheck.ok,
+        title: downCheck.reasonKey ? t(downCheck.reasonKey) : undefined,
+        action: () => runMerge("down", explicitLayerId),
+      },
+      {
+        label: t("layerPanel.mergeVisible"),
+        disabled: merging || visibleCount < 2,
+        title: visibleCount < 2 ? t("layerPanel.mergeSingleHint") : undefined,
+        action: () => runMerge("visible"),
+      },
+      {
+        label: t("layerPanel.mergeAll"),
+        disabled: merging || layers.length < 2,
+        title: layers.length < 2 ? t("layerPanel.mergeSingleHint") : undefined,
+        action: () => runMerge("all"),
+      },
+    ]);
+  }
+
   pasteLayerBtn.addEventListener("click", () => {
     const partId = sessionStore.getState().currentPartId;
     if (!partId) return;
     pasteLayerToPart(partId, (snap) => applySnapshot(snap, partId));
   });
+  mergeDownBtn.addEventListener("click", () => runMerge("down"));
+  mergeMenuBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (!snapshot) return;
+    const rect = mergeMenuBtn.getBoundingClientRect();
+    openMergeMenu(rect.left, rect.bottom + 2, snapshot.activeLayerIndex);
+  });
 
   function render(): void {
     updatePasteBtn();
+    updateMergeBtns();
     if (sessionStore.getState().activeTool === "zoneBrush") {
       renderZonesList({
         skinRoot,
@@ -188,8 +323,7 @@ export function mountLayerPanel(container: HTMLElement, skinRoot: string): () =>
           if (sessionStore.getState().currentPartId !== partId) return;
           snapshot = next;
           markPartDirty(partId);
-          bumpLayerSnapshotVersion();
-          lastLayerSnapshotVer = sessionStore.getState().layerSnapshotVersion ?? 0;
+          bumpSelfLayerVer();
         })
         .catch((err: ApiError) => handleApiError(t("layerPanel.errSetOpacity"), err));
     });
@@ -220,6 +354,11 @@ export function mountLayerPanel(container: HTMLElement, skinRoot: string): () =>
       setActiveLayer(partId, index)
         .then((next) => applySnapshot(next))
         .catch((err: ApiError) => handleApiError(t("layerPanel.errSetActive"), err));
+    });
+    li.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openMergeMenu(e.clientX, e.clientY, index, layer.id);
     });
 
     li.append(visibleCb, nameEl, opacityRange, opacityLabel, copyBtn, delBtn);
@@ -254,15 +393,16 @@ export function mountLayerPanel(container: HTMLElement, skinRoot: string): () =>
 
   function fetchSnapshot(partId: string): void {
     pendingPartId = partId;
+    const seq = ++fetchSeq;
     getLayers(partId)
       .then((next) => {
-        if (pendingPartId !== partId) return;
+        if (pendingPartId !== partId || seq !== fetchSeq) return;
         snapshot = next;
         clearError();
         render();
       })
       .catch((err: ApiError) => {
-        if (pendingPartId !== partId) return;
+        if (pendingPartId !== partId || seq !== fetchSeq) return;
         handleApiError(t("layerPanel.errLoad"), err);
         snapshot = null;
         render();
@@ -276,6 +416,11 @@ export function mountLayerPanel(container: HTMLElement, skinRoot: string): () =>
     const activeZoneId = state.activeZoneId;
     const layerVer = state.layerSnapshotVersion ?? 0;
     const sizeVer = state.canvasSizeVersion ?? 0;
+
+    if (state.shortcuts !== lastShortcutsRef) {
+      lastShortcutsRef = state.shortcuts;
+      updateMergeBtns();
+    }
 
     if (partId !== lastPartId) {
       lastPartId = partId;
@@ -323,6 +468,19 @@ export function mountLayerPanel(container: HTMLElement, skinRoot: string): () =>
     refreshZoneSwatches(listEl);
   });
 
+  const unregMergeDown = registerAction("layer.mergeDown", () => {
+    const st = sessionStore.getState();
+    if (st.activeTool === "zoneBrush" || !st.currentPartId || !snapshot) return;
+    const check = evalMergeDown(snapshot.layers, snapshot.activeLayerIndex);
+    if (!check.ok) {
+      if (check.reasonKey === "layerPanel.mergeHiddenHint") {
+        showToast(t(check.reasonKey), "info");
+      }
+      return;
+    }
+    runMerge("down");
+  });
+
   if (lastPartId) fetchSnapshot(lastPartId);
   render();
 
@@ -334,6 +492,7 @@ export function mountLayerPanel(container: HTMLElement, skinRoot: string): () =>
   return () => {
     unsubscribe();
     unsubZones();
+    unregMergeDown();
     unsubLang();
     pendingPartId = null;
   };

@@ -17,12 +17,12 @@ use crate::apiLayer::{
     DeletePartParams, EraserParams, ExportSkinPackParams, ExportSkinPackResult, FillParams,
     GetBaseSizeParams, GetBaseSizeResult, GradientParams, ImportSkinPackParams, LayerOpacityParams,
     LayerVisibilityParams, LayersSnapshot, LoadPartParams, LoadPartResult, LoadZonesParams,
-    LoadZonesResult, MotionCaptureListParams, MotionCaptureMeta, MotionCaptureResult,
-    MotionCompositeParams, MotionCompositeResult, PartIdParams, PartsParams, RemoveLayerParams,
-    ReorderLayersParams, ResizeCanvasParams, ResizeCanvasResult, ResizePartParams,
-    ResizePartResult, SaveAccessoryConfigParams,
-    SaveBloodConfigParams, SavePartParams, SaveWingsConfigParams, SaveWorkspaceParams,
-    SaveZonesParams, SetAccessoryEnabledParams, SetActiveLayerParams, SetAssemblyOverrideParams,
+    LoadZonesResult, MergeLayersParams, MotionCaptureListParams, MotionCaptureMeta,
+    MotionCompositeParams, MotionCompositeResult, MotionCaptureResult, PartIdParams, PartsParams,
+    RemoveLayerParams, ReorderLayersParams, ResizeCanvasParams, ResizeCanvasResult,
+    ResizePartParams, ResizePartResult, SaveAccessoryConfigParams, SaveBloodConfigParams,
+    SavePartParams, SaveWingsConfigParams, SaveWorkspaceParams, SaveZonesParams,
+    SetAccessoryEnabledParams, SetActiveLayerParams, SetAssemblyOverrideParams,
     SetLayerTransformParams, SkinsParams, SoftBrushParams, WingsConfig, WingsConfigPathParams,
     WorkspacePathParams, WorkspaceResult,
 };
@@ -75,6 +75,7 @@ pub async fn serve(config: HttpConfig, api: SharedApi) {
         .route("/api/layer/opacity", post(handleSetLayerOpacity))
         .route("/api/layer/reorder", post(handleReorderLayers))
         .route("/api/layer/active", post(handleSetActiveLayer))
+        .route("/api/mergeLayers", post(handleMergeLayers))
         .route("/api/layers", get(handleGetLayers))
         .route("/api/composite", post(handleComposite))
         .route("/api/workspace", get(handleGetWorkspace).post(handleSaveWorkspace))
@@ -443,6 +444,14 @@ async fn handleSetActiveLayer(
     Json(params): Json<SetActiveLayerParams>,
 ) -> Response {
     let result: Result<LayersSnapshot, ApiError> = api.setActiveLayer(params);
+    intoResponse(result)
+}
+
+async fn handleMergeLayers(
+    State(api): State<SharedApi>,
+    Json(params): Json<MergeLayersParams>,
+) -> Response {
+    let result: Result<LayersSnapshot, ApiError> = api.mergeLayers(params);
     intoResponse(result)
 }
 

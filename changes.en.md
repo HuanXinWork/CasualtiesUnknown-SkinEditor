@@ -6,6 +6,16 @@
 
 ---
 
+## 1.1.2 (2026-11-28)
+
+### Added and Changed
+
+- Added layer merge with three modes: "Merge Down" (shortcut `Ctrl+E`), "Merge Visible" (keeping hidden layers), and "Flatten Image", accessible from the Layers panel toolbar and the layer row context menu (right-clicking any row merges that layer down directly).
+- Baked each layer's opacity and pending transform into the merged pixels while normalizing the target layer opacity so the image stays pixel-identical before and after merging, and blocked merging on hidden layers to prevent accidental merges.
+- Extended the undo stack to snapshot full layer-group state for lossless `Ctrl+Z` / `Ctrl+Y` on merge operations, keeping the layer list, editor canvas, character preview, and transform panel in sync on undo and redo.
+
+---
+
 ## 1.1.1 (2026-11-27)
 
 ### Added and Changed

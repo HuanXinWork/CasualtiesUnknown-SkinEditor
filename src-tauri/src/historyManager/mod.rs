@@ -1,4 +1,4 @@
-// 基于矩形 RGBA 差异块与整画布裁扩快照的撤销/重做双栈（上限 50 步，超出按 FIFO 淘汰）。
+// 基于矩形 RGBA 差异块、整画布裁扩与图层结构快照的撤销/重做双栈（上限 50 步，超出按 FIFO 淘汰）。
 #![allow(non_snake_case)]
 
 use std::collections::VecDeque;
@@ -37,6 +37,27 @@ pub struct CanvasResizeSnapshot {
     pub baseSize: Option<BaseSizeChange>,
 }
 
+/// 撤销栈内保存的单层轻量快照；独立于 `imageOps::Layer`，不存未烘焙的临时 `transform`。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LayerSnapshot {
+    pub id: String,
+    pub name: String,
+    pub visible: bool,
+    pub opacity: u8,
+    pub pixels: Vec<u8>,
+}
+
+/// 图层合并等改变图层列表结构的操作快照，用于无损 `undo` / `redo`。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LayersStateSnapshot {
+    pub width: u32,
+    pub height: u32,
+    pub beforeLayers: Vec<LayerSnapshot>,
+    pub beforeActiveIndex: usize,
+    pub afterLayers: Vec<LayerSnapshot>,
+    pub afterActiveIndex: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum HistoryPayload {
     Pixel {
@@ -44,6 +65,7 @@ pub enum HistoryPayload {
         diff: PixelDiff,
     },
     CanvasResize(CanvasResizeSnapshot),
+    LayersState(LayersStateSnapshot),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -67,10 +89,17 @@ impl HistoryEntry {
         }
     }
 
+    pub fn layersState(snapshot: LayersStateSnapshot, timestamp: i64) -> Self {
+        Self {
+            payload: HistoryPayload::LayersState(snapshot),
+            timestamp,
+        }
+    }
+
     pub fn asPixel(&self) -> Option<(&str, &PixelDiff)> {
         match &self.payload {
             HistoryPayload::Pixel { layerId, diff } => Some((layerId.as_str(), diff)),
-            HistoryPayload::CanvasResize(_) => None,
+            HistoryPayload::CanvasResize(_) | HistoryPayload::LayersState(_) => None,
         }
     }
 }
@@ -90,6 +119,9 @@ pub struct PixelDiff {
     pub canvasHeight: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resized: Option<bool>,
+    /// 仅在撤销/重做图层结构变更（如合并图层）时返回，向后兼容既有 diff JSON 结构。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layersChanged: Option<bool>,
 }
 
 impl PixelDiff {
@@ -104,6 +136,7 @@ impl PixelDiff {
             canvasWidth: None,
             canvasHeight: None,
             resized: None,
+            layersChanged: None,
         }
     }
 
@@ -118,6 +151,22 @@ impl PixelDiff {
             canvasWidth: Some(width),
             canvasHeight: Some(height),
             resized: Some(true),
+            layersChanged: None,
+        }
+    }
+
+    pub fn layersChanged(width: u32, height: u32) -> Self {
+        Self {
+            x: 0,
+            y: 0,
+            width,
+            height,
+            before: Vec::new(),
+            after: Vec::new(),
+            canvasWidth: None,
+            canvasHeight: None,
+            resized: None,
+            layersChanged: Some(true),
         }
     }
 }
@@ -163,7 +212,7 @@ impl HistoryStack {
         self.redoStack.len()
     }
 
-    /// 删除图层时清理关联的像素条目并裁剪画布快照中的已删图层，避免撤销时引用不存在的图层。
+    /// 删除图层时清理关联的像素与图层结构条目，并裁剪画布快照中的已删图层，避免撤销复活或引用不存在的图层。
     pub fn dropEntriesForLayer(&mut self, layerId: &str) {
         let scrub = |entry: &mut HistoryEntry| -> bool {
             match &mut entry.payload {
@@ -172,6 +221,10 @@ impl HistoryStack {
                     snap.beforeLayers.retain(|(id, _)| id != layerId);
                     snap.afterLayers.retain(|(id, _)| id != layerId);
                     true
+                }
+                HistoryPayload::LayersState(snap) => {
+                    !snap.beforeLayers.iter().any(|l| l.id == layerId)
+                        && !snap.afterLayers.iter().any(|l| l.id == layerId)
                 }
             }
         };
@@ -346,17 +399,65 @@ mod tests {
     }
 
     #[test]
-    fn pixelDiffSerializationOmitsOptionalResizeFieldsByDefault() {
+    fn pixelDiffSerializationOmitsOptionalFieldsByDefault() {
         let regular = emptyDiff();
         let v = serde_json::to_value(&regular).unwrap();
         assert!(v.get("resized").is_none());
         assert!(v.get("canvasWidth").is_none());
         assert!(v.get("canvasHeight").is_none());
+        assert!(v.get("layersChanged").is_none());
 
         let resized = PixelDiff::resized(32, 24);
         let rv = serde_json::to_value(&resized).unwrap();
         assert_eq!(rv.get("resized"), Some(&serde_json::json!(true)));
         assert_eq!(rv.get("canvasWidth"), Some(&serde_json::json!(32)));
         assert_eq!(rv.get("canvasHeight"), Some(&serde_json::json!(24)));
+        assert!(rv.get("layersChanged").is_none());
+
+        let merged = PixelDiff::layersChanged(16, 12);
+        let mv = serde_json::to_value(&merged).unwrap();
+        assert_eq!(mv.get("layersChanged"), Some(&serde_json::json!(true)));
+        assert_eq!(mv.get("width"), Some(&serde_json::json!(16)));
+        assert_eq!(mv.get("height"), Some(&serde_json::json!(12)));
+        assert!(mv.get("resized").is_none());
+    }
+
+    #[test]
+    fn dropEntriesForLayerRemovesReferencingLayersStateEntries() {
+        let mkLayer = |id: &str| LayerSnapshot {
+            id: id.into(),
+            name: id.into(),
+            visible: true,
+            opacity: 255,
+            pixels: vec![0; 4],
+        };
+        let mut h = HistoryStack::new();
+        // 包含被删图层 L2 的合并记录应被剔除，无关的 L0+L1 记录应保留。
+        h.push(HistoryEntry::layersState(
+            LayersStateSnapshot {
+                width: 1,
+                height: 1,
+                beforeLayers: vec![mkLayer("L0"), mkLayer("L1")],
+                beforeActiveIndex: 1,
+                afterLayers: vec![mkLayer("L0")],
+                afterActiveIndex: 0,
+            },
+            1,
+        ));
+        h.push(HistoryEntry::layersState(
+            LayersStateSnapshot {
+                width: 1,
+                height: 1,
+                beforeLayers: vec![mkLayer("L0"), mkLayer("L2")],
+                beforeActiveIndex: 1,
+                afterLayers: vec![mkLayer("L0")],
+                afterActiveIndex: 0,
+            },
+            2,
+        ));
+        h.dropEntriesForLayer("L2");
+        assert_eq!(h.undoLen(), 1);
+        let remaining = h.undo().expect("unrelated layersState kept");
+        assert_eq!(remaining.timestamp, 1);
     }
 }

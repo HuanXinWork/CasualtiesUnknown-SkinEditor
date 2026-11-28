@@ -4,8 +4,10 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use crate::baseSizes;
-use crate::historyManager::{self, CanvasResizeSnapshot, HistoryEntry, HistoryPayload, PixelDiff};
-use crate::imageOps;
+use crate::historyManager::{
+    self, CanvasResizeSnapshot, HistoryEntry, HistoryPayload, LayersStateSnapshot, PixelDiff,
+};
+use crate::imageOps::{self, Layer};
 use crate::zones;
 
 use super::types::{
@@ -303,6 +305,15 @@ pub(super) fn undo(
                 }
             }
         }
+        HistoryPayload::LayersState(snap) => {
+            match applyLayersStateSnapshot(session, &snap, true) {
+                Ok(diff) => Ok(diff),
+                Err(e) => {
+                    let _ = session.history.redo();
+                    Err(e)
+                }
+            }
+        }
     }
 }
 
@@ -337,7 +348,63 @@ pub(super) fn redo(
                 }
             }
         }
+        HistoryPayload::LayersState(snap) => {
+            match applyLayersStateSnapshot(session, &snap, false) {
+                Ok(diff) => Ok(diff),
+                Err(e) => {
+                    let _ = session.history.undo();
+                    Err(e)
+                }
+            }
+        }
     }
+}
+
+fn applyLayersStateSnapshot(
+    session: &mut PartSession,
+    snap: &LayersStateSnapshot,
+    isUndo: bool,
+) -> Result<PixelDiff, ApiError> {
+    if session.state.width != snap.width || session.state.height != snap.height {
+        return Err(ApiError {
+            code: "canvas_size_mismatch".into(),
+            message: format!(
+                "cannot restore layers snapshot ({}x{}) on {}x{} canvas",
+                snap.width, snap.height, session.state.width, session.state.height
+            ),
+        });
+    }
+    let expectedLen = (snap.width as usize)
+        .checked_mul(snap.height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| ApiError {
+            code: "invalid_snapshot".into(),
+            message: "layers snapshot dimensions overflow".into(),
+        })?;
+    let (targetLayers, targetActive) = if isUndo {
+        (&snap.beforeLayers, snap.beforeActiveIndex)
+    } else {
+        (&snap.afterLayers, snap.afterActiveIndex)
+    };
+    if targetLayers.is_empty() || targetLayers.iter().any(|l| l.pixels.len() != expectedLen) {
+        return Err(ApiError {
+            code: "invalid_snapshot".into(),
+            message: "layers snapshot has empty layers or mismatched pixel buffer length".into(),
+        });
+    }
+    session.state.layers = targetLayers
+        .iter()
+        .map(|l| Layer {
+            id: l.id.clone(),
+            name: l.name.clone(),
+            visible: l.visible,
+            opacity: l.opacity,
+            pixels: l.pixels.clone(),
+            transform: None,
+        })
+        .collect();
+    session.activeLayerIndex = targetActive.min(session.state.layers.len() - 1);
+    Ok(PixelDiff::layersChanged(snap.width, snap.height))
 }
 
 fn applyCanvasResizeSnapshot(

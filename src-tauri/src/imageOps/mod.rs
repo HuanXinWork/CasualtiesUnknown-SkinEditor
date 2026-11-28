@@ -126,23 +126,46 @@ pub fn flattenPersisted(state: &PartEditState) -> Vec<u8> {
     flattenInternal(state, false)
 }
 
+/// 按非预乘（straight-alpha）source-over 顺序从底到顶合成给定图层切片中所有 `visible == true` 且 `opacity > 0` 的图层。
+/// 当 `includeTransform == true` 时对非单位 `transform` 先应用实时变换，保证合并结果所见即所得。
+pub fn mergeLayersPixels(
+    width: u32,
+    height: u32,
+    layers: &[&Layer],
+    includeTransform: bool,
+) -> Vec<u8> {
+    compositeLayerIter(width, height, layers.iter().copied(), includeTransform)
+}
+
 fn flattenInternal(state: &PartEditState, includePreviewTransform: bool) -> Vec<u8> {
-    let Some(totalBytes) = rgbaByteLen(state.width, state.height) else {
+    compositeLayerIter(
+        state.width,
+        state.height,
+        state.layers.iter(),
+        includePreviewTransform,
+    )
+}
+
+/// 复用的图层合成内核：`flatten` 与 `mergeLayersPixels` 共用，保证合并前预览与合并后像素严格一致。
+fn compositeLayerIter<'a>(
+    width: u32,
+    height: u32,
+    layers: impl IntoIterator<Item = &'a Layer>,
+    includeTransform: bool,
+) -> Vec<u8> {
+    let Some(totalBytes) = rgbaByteLen(width, height) else {
         return Vec::new();
     };
     let pixelCount = totalBytes / 4;
     let mut out = vec![0u8; totalBytes];
-    for layer in &state.layers {
+    for layer in layers {
         if !layer.visible || layer.opacity == 0 || layer.pixels.len() != out.len() {
             continue;
         }
         let transformed = match &layer.transform {
-            Some(tf) if includePreviewTransform && !tf.isIdentity() => Some(transformLayerPixels(
-                &layer.pixels,
-                state.width,
-                state.height,
-                tf,
-            )),
+            Some(tf) if includeTransform && !tf.isIdentity() => {
+                Some(transformLayerPixels(&layer.pixels, width, height, tf))
+            }
             _ => None,
         };
         let src = transformed.as_deref().unwrap_or(&layer.pixels);

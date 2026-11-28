@@ -160,6 +160,22 @@ export interface Translations {
     errLoad: string;
     removeZone: string;
     zonesEmpty: string;
+    mergeDown: string;
+    mergeMenu: string;
+    mergeVisible: string;
+    mergeAll: string;
+    mergeHiddenHint: string;
+    mergeBottomHint: string;
+    mergeSingleHint: string;
+    mergeDownDone: string;
+    mergeVisibleDone: string;
+    mergeAllDone: string;
+    errMerge: string;
+    errMergeHidden: string;
+    errMergeBottom: string;
+    errMergeInsufficient: string;
+    errMergeLayerNotFound: string;
+    errMergeNotLoaded: string;
   };
   toolPanel: {
     brush: string;
@@ -181,6 +197,7 @@ export interface Translations {
     historyTool_softBrush: string;
     historyTool_transform: string;
     historyTool_resizeCanvas: string;
+    historyTool_mergeLayers: string;
     historyTool_undo: string;
     historyTool_redo: string;
     size: string;
@@ -440,6 +457,7 @@ export interface Translations {
     action_tool_pan: string;
     action_brush_larger: string;
     action_brush_smaller: string;
+    action_layer_mergeDown: string;
     action_panel_history: string;
     action_panel_settings: string;
   };
