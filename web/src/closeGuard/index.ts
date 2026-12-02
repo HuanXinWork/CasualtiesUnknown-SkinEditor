@@ -9,6 +9,10 @@ import {
   partIdToTargetPath,
   sessionStore,
 } from "../stateStore";
+import {
+  getDirtyPaintSurfaces,
+  type PaintSurfaceHandler,
+} from "../stateStore/surfaceRegistry";
 import { localizePartName } from "../i18n/partNames";
 import { t } from "../i18n";
 import { showToast } from "../toast";
@@ -34,19 +38,21 @@ function attachTauriCloseGuard(ctx: CloseGuardContext): () => void {
     const requested = await pollCloseRequest();
     if (!requested) return;
     const dirty = [...sessionStore.getState().dirtyPartIds];
-    if (dirty.length === 0) {
+    const dirtySurfaces = getDirtyPaintSurfaces();
+    if (dirty.length === 0 && dirtySurfaces.length === 0) {
       void confirmCloseMain();
       return;
     }
     dialogOpen = true;
-    showCloseDialog(dirty, async (decision) => {
+    showCloseDialog(dirty, dirtySurfaces, async (decision) => {
       dialogOpen = false;
       if (decision === "cancel") return;
       if (decision === "discard") {
+        await discardAllSurfaces(dirtySurfaces);
         void confirmCloseMain();
         return;
       }
-      const result = await saveAllDirty(ctx.skinRoot, dirty);
+      const result = await saveAllDirty(ctx.skinRoot, dirty, dirtySurfaces);
       if (result.failed.length > 0) {
         showToast(t("editorCanvas.saveAllFailedPrefix") + result.failed.join(", "), "error");
         return;
@@ -62,7 +68,9 @@ function attachTauriCloseGuard(ctx: CloseGuardContext): () => void {
 
 function attachWebCloseGuard(): () => void {
   const handler = (e: BeforeUnloadEvent): string | undefined => {
-    if (sessionStore.getState().dirtyPartIds.length === 0) return undefined;
+    if (sessionStore.getState().dirtyPartIds.length === 0 && getDirtyPaintSurfaces().length === 0) {
+      return undefined;
+    }
     e.preventDefault();
     e.returnValue = "";
     return "";
@@ -76,7 +84,21 @@ interface SaveAllResult {
   failed: string[];
 }
 
-async function saveAllDirty(skinRoot: string, partIds: string[]): Promise<SaveAllResult> {
+async function discardAllSurfaces(surfaces: PaintSurfaceHandler[]): Promise<void> {
+  for (const surface of surfaces) {
+    try {
+      await surface.discard();
+    } catch (e) {
+      console.warn(`[closeGuard] discard surface ${surface.id} failed`, (e as ApiError)?.message ?? e);
+    }
+  }
+}
+
+async function saveAllDirty(
+  skinRoot: string,
+  partIds: string[],
+  dirtySurfaces: PaintSurfaceHandler[],
+): Promise<SaveAllResult> {
   const saved: string[] = [];
   const failed: string[] = [];
   for (const partId of partIds) {
@@ -96,12 +118,25 @@ async function saveAllDirty(skinRoot: string, partIds: string[]): Promise<SaveAl
       failed.push(localizePartName(parsed.partName));
     }
   }
+  for (const surface of dirtySurfaces) {
+    try {
+      await surface.save();
+      saved.push(surface.id);
+    } catch (e) {
+      console.warn(`[closeGuard] save surface ${surface.id} failed`, (e as ApiError)?.message ?? e);
+      failed.push(surface.getDirtyLabel?.() ?? surface.id);
+    }
+  }
   return { saved, failed };
 }
 
 type Decision = "saveAndExit" | "discard" | "cancel";
 
-function showCloseDialog(dirtyPartIds: string[], onDecision: (d: Decision) => void): void {
+function showCloseDialog(
+  dirtyPartIds: string[],
+  dirtySurfaces: PaintSurfaceHandler[],
+  onDecision: (d: Decision) => void,
+): void {
   const overlay = document.createElement("div");
   overlay.className = "close-guard-overlay";
   overlay.dataset.modalOpen = "true";
@@ -130,6 +165,11 @@ function showCloseDialog(dirtyPartIds: string[], onDecision: (d: Decision) => vo
     const li = document.createElement("li");
     const parsed = parsePartId(partId);
     li.textContent = parsed ? `${parsed.skinName} / ${localizePartName(parsed.partName)}` : partId;
+    listEl.appendChild(li);
+  }
+  for (const surface of dirtySurfaces) {
+    const li = document.createElement("li");
+    li.textContent = surface.getDirtyLabel?.() ?? surface.id;
     listEl.appendChild(li);
   }
 

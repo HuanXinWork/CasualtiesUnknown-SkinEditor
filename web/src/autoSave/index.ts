@@ -7,6 +7,7 @@ import {
   partIdToTargetPath,
   sessionStore,
 } from "../stateStore";
+import { getDirtyPaintSurfaces } from "../stateStore/surfaceRegistry";
 import { showToast } from "../toast";
 import { t } from "../i18n";
 
@@ -16,7 +17,8 @@ let flushing = false;
 async function flushDirty(skinRoot: string): Promise<void> {
   if (flushing) return;
   const dirty = [...sessionStore.getState().dirtyPartIds];
-  if (dirty.length === 0) return;
+  const dirtySurfaces = getDirtyPaintSurfaces();
+  if (dirty.length === 0 && dirtySurfaces.length === 0) return;
   flushing = true;
   let saved = 0;
   try {
@@ -30,6 +32,16 @@ async function flushDirty(skinRoot: string): Promise<void> {
         saved++;
       } catch (e) {
         console.warn(`[autoSave] save ${partId} failed: ${(e as ApiError)?.message ?? String(e)}`);
+      }
+    }
+    for (const surface of dirtySurfaces) {
+      try {
+        await surface.save();
+        saved++;
+      } catch (e) {
+        console.warn(
+          `[autoSave] save surface ${surface.id} failed: ${(e as ApiError)?.message ?? String(e)}`,
+        );
       }
     }
   } finally {

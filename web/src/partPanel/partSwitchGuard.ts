@@ -9,6 +9,10 @@ import {
   partIdToTargetPath,
   sessionStore,
 } from "../stateStore";
+import {
+  getActivePaintSurface,
+  type PaintSurfaceHandler,
+} from "../stateStore/surfaceRegistry";
 import { updateWorkspaceSettings } from "../stateStore/workspacePersist";
 import type { PartCategory } from "../stateStore/types";
 import { showToast } from "../toast";
@@ -41,42 +45,87 @@ async function discardCurrent(partId: string): Promise<void> {
   bumpAssemblyOverrideVersion();
 }
 
+async function savePending(
+  skinRoot: string,
+  dirtyPartId: string | null,
+  dirtySurface: PaintSurfaceHandler | null,
+): Promise<void> {
+  if (dirtyPartId) {
+    await saveCurrent(skinRoot, dirtyPartId);
+  }
+  if (dirtySurface) {
+    await dirtySurface.save();
+  }
+}
+
+async function discardPending(
+  dirtyPartId: string | null,
+  dirtySurface: PaintSurfaceHandler | null,
+): Promise<void> {
+  if (dirtyPartId) {
+    await discardCurrent(dirtyPartId);
+  }
+  if (dirtySurface) {
+    try {
+      await dirtySurface.discard();
+    } catch (e) {
+      console.warn(`[partSwitchGuard] discard surface ${dirtySurface.id} failed`, e);
+    }
+  }
+}
+
 function persistBehavior(behavior: Behavior): void {
   sessionStore.setState({ switchSaveBehavior: behavior });
   updateWorkspaceSettings(WORKSPACE_PATH, { switchSaveBehavior: behavior });
 }
 
-/** 拦截当前部件的未保存改动；干净或用户确认保存/丢弃后执行 `onProceed`。 */
+/** 拦截当前部件或活跃自定义表面的未保存改动；干净或用户确认保存/丢弃后执行 `onProceed`。 */
 export function guardUnsavedCurrentPart(skinRoot: string, onProceed: () => void): void {
   const { currentPartId, switchSaveBehavior } = sessionStore.getState();
-  if (!currentPartId || !isPartDirty(currentPartId)) {
+  const dirtyPartId = currentPartId && isPartDirty(currentPartId) ? currentPartId : null;
+  const activeSurface = getActivePaintSurface();
+  const dirtySurface = activeSurface && activeSurface.isDirty() ? activeSurface : null;
+  if (!dirtyPartId && !dirtySurface) {
     onProceed();
     return;
   }
   if (switchSaveBehavior === "auto") {
-    void discardCurrent(currentPartId).finally(() => onProceed());
+    void discardPending(dirtyPartId, dirtySurface).finally(() => onProceed());
     return;
   }
   if (switchSaveBehavior === "save") {
-    void saveCurrent(skinRoot, currentPartId)
+    void savePending(skinRoot, dirtyPartId, dirtySurface)
       .then(() => onProceed())
       .catch((e: ApiError) => showToast(e?.message ?? String(e), "error"));
     return;
   }
-  openSwitchDialog(skinRoot, currentPartId, onProceed);
+  openSwitchDialog(skinRoot, dirtyPartId, dirtySurface, onProceed);
 }
 
 export function requestSwitchPart(skinRoot: string, target: SwitchTarget): void {
   const cur = sessionStore.getState();
-  if (cur.selectedPartName === target.partName && cur.selectedCategory === target.category) {
+  if (
+    !cur.woundCompositeActive &&
+    cur.selectedPartName === target.partName &&
+    cur.selectedCategory === target.category
+  ) {
     return;
   }
   guardUnsavedCurrentPart(skinRoot, () => {
-    sessionStore.setState({ selectedPartName: target.partName, selectedCategory: target.category });
+    sessionStore.setState({
+      woundCompositeActive: false,
+      selectedPartName: target.partName,
+      selectedCategory: target.category,
+    });
   });
 }
 
-function openSwitchDialog(skinRoot: string, currentPartId: string, onProceed: () => void): void {
+function openSwitchDialog(
+  skinRoot: string,
+  dirtyPartId: string | null,
+  dirtySurface: PaintSurfaceHandler | null,
+  onProceed: () => void,
+): void {
   const overlay = document.createElement("div");
   overlay.dataset.modalOpen = "true";
   overlay.style.cssText =
@@ -136,12 +185,12 @@ function openSwitchDialog(skinRoot: string, currentPartId: string, onProceed: ()
   discardBtn.addEventListener("click", () => {
     if (rememberCb.checked) persistBehavior("auto");
     close();
-    void discardCurrent(currentPartId).finally(() => onProceed());
+    void discardPending(dirtyPartId, dirtySurface).finally(() => onProceed());
   });
   saveBtn.addEventListener("click", () => {
     if (rememberCb.checked) persistBehavior("save");
     close();
-    void saveCurrent(skinRoot, currentPartId)
+    void savePending(skinRoot, dirtyPartId, dirtySurface)
       .then(() => onProceed())
       .catch((e: ApiError) => showToast(e?.message ?? String(e), "error"));
   });

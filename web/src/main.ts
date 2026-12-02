@@ -17,6 +17,13 @@ import { mountColorPalette } from "./colorPalette";
 import { mountPreviewCanvas } from "./previewCanvas";
 import { mountWingDebugPanel } from "./wingDebugPanel";
 import { mountBloodPanel } from "./bloodPanel";
+import {
+  mountWoundCompositeCanvas,
+  mountWoundConfigPanel,
+  mountWoundLimbStrip,
+  mountWoundTerminalPreview,
+} from "./woundViewPanel";
+import { mountMenuConfigPanel, mountMenuPreview } from "./menuPanel";
 import { createDockable, registerDockHost, type DockableHandle } from "./dockHost";
 import { getWorkspace, releaseImage, storeImage } from "./apiClient";
 import { getSize, hydrateFromWorkspace, makeDragHandle, setPersistContext } from "./layoutEngine";
@@ -29,7 +36,7 @@ import { mountAutoSave } from "./autoSave";
 import { showToast } from "./toast";
 import { ICON_CLOSE, ICON_PIN, ICON_PIN_OFF, ICON_REATTACH } from "./toolPanel/toolIcons";
 
-const APP_VERSION = "1.1.2";
+const APP_VERSION = "1.2.0";
 const DEFAULT_SKIN_ROOT = "data/skin";
 export const DEFAULT_WORKSPACE_PATH = "data/workspace.json";
 
@@ -72,6 +79,8 @@ const SINGLE_PANEL_CONFIG: Record<
   editorCanvas: { titleKey: "editorCanvas.title", mount: (el) => mountEditorCanvas(el, DEFAULT_SKIN_ROOT) },
   wingDebugPanel: { titleKey: "wingDebugPanel.title", mount: (el) => mountWingDebugPanel(el, DEFAULT_SKIN_ROOT) },
   bloodPanel: { titleKey: "bloodPanel.title", mount: (el) => mountBloodPanel(el, DEFAULT_SKIN_ROOT) },
+  woundConfigPanel: { titleKey: "woundView.config.title", mount: (el) => mountWoundConfigPanel(el, DEFAULT_SKIN_ROOT) },
+  menuConfigPanel: { titleKey: "menuPanel.configTitle", mount: (el) => mountMenuConfigPanel(el, DEFAULT_SKIN_ROOT) },
 };
 
 if (panelIdParam) {
@@ -246,6 +255,24 @@ function mountApp(): void {
     DEFAULT_WORKSPACE_PATH,
   );
 
+  // 为同一停靠窗内互斥切换的多个视图创建独立满高包裹层，避免 mountMenuPreview 等清空宿主 DOM。
+  function makeSlotWrap(parent: HTMLElement, visible: boolean, scroll = false): HTMLDivElement {
+    const wrap = document.createElement("div");
+    wrap.style.cssText =
+      `display:${visible ? "flex" : "none"};flex:1;min-height:0;width:100%;height:100%;` +
+      `flex-direction:column;${scroll ? "overflow:auto;" : "overflow:hidden;"}`;
+    parent.appendChild(wrap);
+    return wrap;
+  }
+
+  let editorWrap: HTMLDivElement | null = null;
+  let woundCompositeWrap: HTMLDivElement | null = null;
+  let layerWrap: HTMLDivElement | null = null;
+  let woundLimbWrap: HTMLDivElement | null = null;
+  let previewCharWrap: HTMLDivElement | null = null;
+  let previewWoundWrap: HTMLDivElement | null = null;
+  let previewMenuWrap: HTMLDivElement | null = null;
+
   const panels: Array<{
     host: string;
     titleKey: string;
@@ -268,7 +295,12 @@ function mountApp(): void {
       titleKey: "editorCanvas.title",
       panelId: "editorCanvas",
       initialSize: { width: 480, height: 480 },
-      mount: (el, dock) => mountEditorCanvas(el, DEFAULT_SKIN_ROOT, dock),
+      mount: (el, dock) => {
+        editorWrap = makeSlotWrap(el, true);
+        woundCompositeWrap = makeSlotWrap(el, false);
+        mountEditorCanvas(editorWrap, DEFAULT_SKIN_ROOT, dock);
+        mountWoundCompositeCanvas(woundCompositeWrap, DEFAULT_SKIN_ROOT);
+      },
       flexContent: true,
       fillHostHeight: true,
     },
@@ -277,7 +309,14 @@ function mountApp(): void {
       titleKey: "previewCanvas.title",
       panelId: "previewCanvas",
       initialSize: { width: 320, height: 360 },
-      mount: (el) => mountPreviewCanvas(el, DEFAULT_SKIN_ROOT),
+      mount: (el) => {
+        previewCharWrap = makeSlotWrap(el, true);
+        previewWoundWrap = makeSlotWrap(el, false);
+        previewMenuWrap = makeSlotWrap(el, false);
+        mountPreviewCanvas(previewCharWrap, DEFAULT_SKIN_ROOT);
+        mountWoundTerminalPreview(previewWoundWrap, DEFAULT_SKIN_ROOT);
+        mountMenuPreview(previewMenuWrap, DEFAULT_SKIN_ROOT);
+      },
       flexContent: true,
       fillHostHeight: true,
     },
@@ -286,7 +325,13 @@ function mountApp(): void {
       titleKey: "layerPanel.title",
       panelId: "layerPanel",
       initialSize: { width: 480, height: 200 },
-      mount: (el) => mountLayerPanel(el, DEFAULT_SKIN_ROOT),
+      mount: (el) => {
+        layerWrap = makeSlotWrap(el, true, true);
+        woundLimbWrap = makeSlotWrap(el, false);
+        mountLayerPanel(layerWrap, DEFAULT_SKIN_ROOT);
+        mountWoundLimbStrip(woundLimbWrap, DEFAULT_SKIN_ROOT);
+      },
+      flexContent: true,
       fillHostHeight: true,
     },
     {
@@ -295,6 +340,20 @@ function mountApp(): void {
       panelId: "colorPalette",
       initialSize: { width: 280, height: 520 },
       mount: (el) => mountColorPalette(el),
+    },
+    {
+      host: "app-sidebar-right",
+      titleKey: "woundView.config.title",
+      panelId: "woundConfigPanel",
+      initialSize: { width: 280, height: 520 },
+      mount: (el) => mountWoundConfigPanel(el, DEFAULT_SKIN_ROOT),
+    },
+    {
+      host: "app-sidebar-right",
+      titleKey: "menuPanel.configTitle",
+      panelId: "menuConfigPanel",
+      initialSize: { width: 280, height: 520 },
+      mount: (el) => mountMenuConfigPanel(el, DEFAULT_SKIN_ROOT),
     },
     {
       host: "app-sidebar-right",
@@ -313,6 +372,11 @@ function mountApp(): void {
   ];
 
   const dockTitleKeys: Array<{ dock: DockableHandle; titleKey: string }> = [];
+  let editorDock: DockableHandle | null = null;
+  let layerDock: DockableHandle | null = null;
+  let previewDock: DockableHandle | null = null;
+  let woundConfigDock: DockableHandle | null = null;
+  let menuConfigDock: DockableHandle | null = null;
   let wingDebugDock: DockableHandle | null = null;
   let bloodPanelDock: DockableHandle | null = null;
 
@@ -335,6 +399,11 @@ function mountApp(): void {
     registerDockHost(host, t(cfg.titleKey));
     cfg.mount(dock.contentEl, dock);
     dockTitleKeys.push({ dock, titleKey: cfg.titleKey });
+    if (cfg.panelId === "editorCanvas") editorDock = dock;
+    if (cfg.panelId === "layerPanel") layerDock = dock;
+    if (cfg.panelId === "previewCanvas") previewDock = dock;
+    if (cfg.panelId === "woundConfigPanel") woundConfigDock = dock;
+    if (cfg.panelId === "menuConfigPanel") menuConfigDock = dock;
     if (cfg.panelId === "wingDebugPanel") wingDebugDock = dock;
     if (cfg.panelId === "bloodPanel") bloodPanelDock = dock;
     if (workspaceCollapsedByPanelId.get(cfg.panelId)) {
@@ -393,8 +462,48 @@ function mountApp(): void {
     }
   });
 
+  function syncContextPanels(triggerResize: boolean): void {
+    const s = sessionStore.getState();
+    const isWoundComp = s.woundCompositeActive;
+    const isWound = isWoundComp || s.selectedCategory === "WoundView";
+    const isMenu = !isWoundComp && s.selectedCategory === "Menu";
+
+    if (editorWrap) editorWrap.style.display = isWoundComp ? "none" : "flex";
+    if (woundCompositeWrap) woundCompositeWrap.style.display = isWoundComp ? "flex" : "none";
+    if (layerWrap) layerWrap.style.display = isWoundComp ? "none" : "flex";
+    if (woundLimbWrap) woundLimbWrap.style.display = isWoundComp ? "flex" : "none";
+
+    if (previewCharWrap) previewCharWrap.style.display = !isWound && !isMenu ? "flex" : "none";
+    if (previewWoundWrap) previewWoundWrap.style.display = isWound ? "flex" : "none";
+    if (previewMenuWrap) previewMenuWrap.style.display = isMenu ? "flex" : "none";
+
+    if (woundConfigDock) woundConfigDock.rootEl.style.display = isWound ? "" : "none";
+    if (menuConfigDock) menuConfigDock.rootEl.style.display = isMenu ? "" : "none";
+
+    if (editorDock) editorDock.setTitle(t(isWoundComp ? "woundView.dirtyLabel" : "editorCanvas.title"));
+    if (layerDock) layerDock.setTitle(t(isWoundComp ? "woundView.limbStripTitle" : "layerPanel.title"));
+    if (previewDock) {
+      previewDock.setTitle(
+        t(isWound ? "woundView.previewTitle" : isMenu ? "menuPanel.previewTitle" : "previewCanvas.title"),
+      );
+    }
+    if (triggerResize) {
+      window.requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
+    }
+  }
+  syncContextPanels(false);
+  let lastCtxKey = `${sessionStore.getState().woundCompositeActive}:${sessionStore.getState().selectedCategory ?? ""}`;
+  sessionStore.subscribe((s) => {
+    const nextCtxKey = `${s.woundCompositeActive}:${s.selectedCategory ?? ""}`;
+    if (nextCtxKey !== lastCtxKey) {
+      lastCtxKey = nextCtxKey;
+      syncContextPanels(true);
+    }
+  });
+
   subscribeLang(() => {
     for (const { dock, titleKey } of dockTitleKeys) dock.setTitle(t(titleKey));
+    syncContextPanels(false);
   });
 
   setPersistContext({

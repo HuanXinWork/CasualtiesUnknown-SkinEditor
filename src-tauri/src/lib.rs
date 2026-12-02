@@ -4,21 +4,30 @@
 pub mod accessories;
 pub mod apiLayer;
 pub mod assemblyTable;
+pub mod autoGen;
 pub mod baseSizes;
 pub mod blood;
 pub mod dataPaths;
+pub mod dialogue;
 pub mod historyManager;
 pub mod imageOps;
 pub mod imageStore;
 pub mod layerSidecar;
+pub mod menuPortrait;
 pub mod skinLoader;
 pub mod windowManager;
+pub mod woundComposite;
+pub mod woundView;
 pub mod zones;
 mod httpServer;
+mod httpServerExt;
 mod tauriCommands;
+mod tauriCommandsExt;
 
 #[cfg(test)]
 mod properties;
+#[cfg(test)]
+mod woundCompositeTests;
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -132,6 +141,7 @@ pub fn runDesktop() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .manage(api.woundComposite.clone())
         .manage(api)
         .manage(closeGuard.clone())
         .manage(imageStore.clone())
@@ -229,6 +239,29 @@ pub fn runDesktop() {
             tauriCommands::api_isMouseLeftDown,
             tauriCommands::api_setPickActive,
             tauriCommands::api_isPickActive,
+            tauriCommandsExt::api_loadWoundViewConfig,
+            tauriCommandsExt::api_saveWoundViewConfig,
+            tauriCommandsExt::api_loadWoundComposite,
+            tauriCommandsExt::api_woundCompositeBeginStroke,
+            tauriCommandsExt::api_woundCompositePaint,
+            tauriCommandsExt::api_woundCompositeEndStroke,
+            tauriCommandsExt::api_woundCompositeExpandPart,
+            tauriCommandsExt::api_woundCompositeGenerateOutline,
+            tauriCommandsExt::api_woundCompositeUndo,
+            tauriCommandsExt::api_woundCompositeRedo,
+            tauriCommandsExt::api_woundCompositeSave,
+            tauriCommandsExt::api_woundCompositeDiscard,
+            tauriCommandsExt::api_loadMenuPortraitConfig,
+            tauriCommandsExt::api_saveMenuPortraitConfig,
+            tauriCommandsExt::api_probeMenuSlots,
+            tauriCommandsExt::api_loadMenuSlotPreview,
+            tauriCommandsExt::api_queryDialogueSummary,
+            tauriCommandsExt::api_saveDialogueHeader,
+            tauriCommandsExt::api_saveDialogueEntry,
+            tauriCommandsExt::api_suggestWoundPanelColors,
+            tauriCommandsExt::api_generateWoundViewAssets,
+            tauriCommandsExt::api_resetWoundViewToExp,
+            tauriCommandsExt::api_generateMenuPortraits,
         ])
         .setup(|app| {
             createMainWindow(app)?;

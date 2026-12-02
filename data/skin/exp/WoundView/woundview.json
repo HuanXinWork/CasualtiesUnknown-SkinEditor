@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "panelColor": "#2D4230",
+  "panelAccentColor": "#2FE081",
+  "panelTextColor": "#18B93B",
+  "panelCritTextColor": "#FF0008",
+  "coloredMuscleDamageTint": true,
+  "speciesLabel": "Experiment",
+  "locales": {
+    "zh-CN": {
+      "speciesLabel": "Experiment"
+    }
+  }
+}

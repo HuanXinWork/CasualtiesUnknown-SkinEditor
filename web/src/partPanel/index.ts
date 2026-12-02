@@ -11,6 +11,7 @@ import { openAddPartDialog } from "../editorCanvas/addPartDialog";
 import { guardUnsavedCurrentPart, requestSwitchPart } from "./partSwitchGuard";
 import { showContextMenu } from "../contextMenu";
 import { deletePartWithConfirm, openCopyPartDialog } from "./partClipboard";
+import { openDialogueModal } from "../dialoguePanel";
 
 interface GroupSpec {
   key: string;
@@ -25,6 +26,8 @@ const GROUPS: GroupSpec[] = [
   { key: "wings", cat: "Wings", titleKey: "partPanel.wingsGroup" },
   { key: "accessories", cat: "Accessories", titleKey: "partPanel.accessoriesGroup" },
   { key: "blood", cat: "Blood", titleKey: "partPanel.bloodGroup" },
+  { key: "woundView", cat: "WoundView", titleKey: "partPanel.woundViewGroup" },
+  { key: "menu", cat: "Menu", titleKey: "partPanel.menuGroup" },
 ];
 
 const collapsed: Record<string, boolean> = {
@@ -34,6 +37,8 @@ const collapsed: Record<string, boolean> = {
   wings: true,
   accessories: true,
   blood: true,
+  woundView: true,
+  menu: true,
 };
 
 const WORKSPACE_PATH = "data/workspace.json";
@@ -44,6 +49,7 @@ export function mountPartPanel(container: HTMLElement, skinRoot: string): () => 
   let lastSkinName = sessionStore.getState().currentSkinName;
   let lastSelectedPart = sessionStore.getState().selectedPartName;
   let lastSelectedCat = sessionStore.getState().selectedCategory;
+  let lastWoundCompActive = sessionStore.getState().woundCompositeActive;
   let loadSeq = 0;
 
   container.classList.add("panel");
@@ -59,10 +65,15 @@ export function mountPartPanel(container: HTMLElement, skinRoot: string): () => 
         `</h4>` +
         `<ul style="list-style:none;padding:0;margin:0;"></ul>` +
         `</section>`,
-    ).join("");
+    ).join("") +
+    `<div style="padding:8px;border-top:1px solid rgba(var(--border-rgb),var(--border-opacity));margin-top:4px;">` +
+    `<button type="button" class="btn" data-role="dialogue-btn" style="width:100%;font-size:12px;"></button>` +
+    `</div>`;
 
   const errorEl = container.querySelector<HTMLDivElement>(".part-panel-error")!;
   const skinsEl = container.querySelector<HTMLDivElement>(".part-panel-skins")!;
+  const dialogueBtn = container.querySelector<HTMLButtonElement>('[data-role="dialogue-btn"]')!;
+  dialogueBtn.addEventListener("click", () => openDialogueModal(skinRoot));
   const sections = new Map<string, { ul: HTMLUListElement; titleText: HTMLSpanElement; caret: HTMLSpanElement }>();
   for (const g of GROUPS) {
     const sec = container.querySelector<HTMLElement>(`section[data-group="${g.key}"]`)!;
@@ -104,6 +115,7 @@ export function mountPartPanel(container: HTMLElement, skinRoot: string): () => 
       const s = sections.get(g.key);
       if (s) s.titleText.textContent = t(g.titleKey);
     }
+    dialogueBtn.textContent = t("partPanel.dialogueBtn");
   }
   applyTexts();
   for (const g of GROUPS) applyCollapse(g.key);
@@ -126,7 +138,9 @@ export function mountPartPanel(container: HTMLElement, skinRoot: string): () => 
       s.head.length +
       (s.wings?.length ?? 0) +
       (s.accessories?.length ?? 0) +
-      (s.blood?.length ?? 0);
+      (s.blood?.length ?? 0) +
+      (s.woundView?.length ?? 0) +
+      (s.menu?.length ?? 0);
     return total === 0;
   }
 
@@ -169,6 +183,8 @@ export function mountPartPanel(container: HTMLElement, skinRoot: string): () => 
       wings: skin?.wings ?? [],
       accessories: skin?.accessories ?? [],
       blood: skin?.blood ?? [],
+      woundView: skin?.woundView ?? [],
+      menu: skin?.menu ?? [],
     };
     for (const g of GROUPS) {
       const s = sections.get(g.key);
@@ -187,9 +203,57 @@ export function mountPartPanel(container: HTMLElement, skinRoot: string): () => 
     skin: Skin | undefined,
   ): void {
     ul.innerHTML = "";
+    const { woundCompositeActive, currentSkinName } = sessionStore.getState();
+    // 医疗面板顶部固定提供全身组合直绘入口，即使尚未落盘自定义医疗图也可基于原版基线开画。
+    if (groupKey === "woundView" && currentSkinName) {
+      const compLi = document.createElement("li");
+      compLi.style.cssText = `padding:3px 6px;cursor:pointer;border-radius:4px;font-weight:600;${
+        woundCompositeActive ? "background:rgba(var(--border-rgb),0.14);" : ""
+      }`;
+      compLi.textContent = t("partPanel.woundCompositeItem");
+      compLi.addEventListener("click", () => {
+        if (sessionStore.getState().woundCompositeActive) return;
+        guardUnsavedCurrentPart(skinRoot, () => {
+          sessionStore.setState({
+            selectedCategory: "WoundView",
+            selectedPartName: null,
+            currentPartId: null,
+            woundCompositeActive: true,
+          });
+        });
+      });
+      ul.appendChild(compLi);
+    }
+    // 角色立绘为空时提供引导入口，方便用户先打开右侧配置卡片一键生成或调整参数。
+    if (groupKey === "menu" && currentSkinName && parts.length === 0) {
+      const emptyLi = document.createElement("li");
+      const isMenuSel = selCat === "Menu" && selPart === null && !woundCompositeActive;
+      emptyLi.style.cssText = `padding:3px 6px;cursor:pointer;border-radius:4px;font-size:12px;opacity:0.85;${
+        isMenuSel ? "background:rgba(var(--border-rgb),0.12);" : ""
+      }`;
+      emptyLi.textContent = t("partPanel.menuEmptyAction");
+      emptyLi.addEventListener("click", () => {
+        if (
+          sessionStore.getState().selectedCategory === "Menu" &&
+          sessionStore.getState().selectedPartName === null &&
+          !sessionStore.getState().woundCompositeActive
+        ) {
+          return;
+        }
+        guardUnsavedCurrentPart(skinRoot, () => {
+          sessionStore.setState({
+            selectedCategory: "Menu",
+            selectedPartName: null,
+            currentPartId: null,
+            woundCompositeActive: false,
+          });
+        });
+      });
+      ul.appendChild(emptyLi);
+    }
     for (const p of parts) {
       const li = document.createElement("li");
-      const isSel = selCat === cat && selPart === p.name;
+      const isSel = !woundCompositeActive && selCat === cat && selPart === p.name;
       li.style.cssText = `padding:2px 6px;cursor:pointer;border-radius:4px;${
         isSel ? "background:rgba(var(--border-rgb),0.12);" : ""
       }`;
@@ -267,6 +331,10 @@ export function mountPartPanel(container: HTMLElement, skinRoot: string): () => 
         return skin.accessories.map((x) => x.name);
       case "Blood":
         return skin.blood.map((x) => x.name);
+      case "WoundView":
+        return skin.woundView?.map((x) => x.name) ?? [];
+      case "Menu":
+        return skin.menu?.map((x) => x.name) ?? [];
     }
   }
 
@@ -277,6 +345,8 @@ export function mountPartPanel(container: HTMLElement, skinRoot: string): () => 
       currentSkinName: skinName,
       selectedPartName: null,
       selectedCategory: null,
+      currentPartId: null,
+      woundCompositeActive: false,
     });
     if (persistActive) {
       updateWorkspace(WORKSPACE_PATH, (draft) => {
@@ -329,11 +399,13 @@ export function mountPartPanel(container: HTMLElement, skinRoot: string): () => 
     if (
       s.currentSkinName !== lastSkinName ||
       s.selectedPartName !== lastSelectedPart ||
-      s.selectedCategory !== lastSelectedCat
+      s.selectedCategory !== lastSelectedCat ||
+      s.woundCompositeActive !== lastWoundCompActive
     ) {
       lastSkinName = s.currentSkinName;
       lastSelectedPart = s.selectedPartName;
       lastSelectedCat = s.selectedCategory;
+      lastWoundCompActive = s.woundCompositeActive;
       renderSkins();
       renderParts();
     }
@@ -364,7 +436,11 @@ export function mountPartPanel(container: HTMLElement, skinRoot: string): () => 
                   ? skin.wings
                   : parsed.category === "Blood"
                     ? skin.blood
-                    : skin.accessories;
+                    : parsed.category === "WoundView"
+                      ? skin.woundView ?? []
+                      : parsed.category === "Menu"
+                        ? skin.menu ?? []
+                        : skin.accessories;
           const part = list.find((p) => p.name === parsed.partName);
           if (part) {
             part.width = resized.width;
@@ -389,6 +465,8 @@ export function mountPartPanel(container: HTMLElement, skinRoot: string): () => 
             accessories: [],
             accessoryConfigs: [],
             blood: [],
+            woundView: [],
+            menu: [],
           })),
         ),
       );

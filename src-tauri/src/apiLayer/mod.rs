@@ -17,12 +17,14 @@ mod mergeLayersTests;
 mod resizeCanvasTests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod twoSegmentPartTests;
 
 pub use types::*;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::accessories;
@@ -34,6 +36,7 @@ use crate::imageOps::{self, Layer, PartEditState};
 use crate::layerSidecar;
 use crate::skinLoader::{self, ImportResult, PartCategory, Stage};
 use crate::windowManager::{self, WorkspaceSource};
+use crate::woundComposite::WoundCompositeStore;
 use crate::zones;
 
 use paintOps::{finalizePendingStroke, ActiveStroke};
@@ -84,9 +87,14 @@ impl PartSession {
     }
 
     pub(super) fn canonicalPngPath(&self) -> PathBuf {
-        self.skinDir
-            .join(self.categoryDir)
-            .join(format!("{}.png", self.partName))
+        let cat = categoryFromDir(self.categoryDir);
+        if let Some(rel) = skinLoader::resolvePartRelPath(cat, &self.partName) {
+            self.skinDir.join(rel)
+        } else {
+            self.skinDir
+                .join(self.categoryDir)
+                .join(format!("{}.png", self.partName))
+        }
     }
 }
 
@@ -105,6 +113,8 @@ fn computeInitialLayerSeq(layers: &[Layer]) -> u64 {
 pub struct CoreApi {
     pub(crate) sessions: Mutex<HashMap<String, PartSession>>,
     pub(crate) assemblyOverrides: Mutex<HashMap<(String, PartCategory), AssemblyOverride>>,
+    /// 医疗面板组合直绘会话仓，随 `CoreApi` 共享给 Tauri 与 Axum 并在单件变更时自动失效。
+    pub woundComposite: Arc<WoundCompositeStore>,
 }
 
 impl CoreApi {
@@ -112,6 +122,31 @@ impl CoreApi {
         Self {
             sessions: Mutex::new(HashMap::new()),
             assemblyOverrides: Mutex::new(HashMap::new()),
+            woundComposite: Arc::new(WoundCompositeStore::new()),
+        }
+    }
+
+    /// 读取内存中正在编辑的单件扁平图像，供医疗面板组合直绘与菜单立绘实时预览优先复用。
+    pub fn peekSessionImage(&self, partId: &str) -> Option<(u32, u32, Vec<u8>)> {
+        let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let session = sessions.get(partId)?;
+        Some((
+            session.state.width,
+            session.state.height,
+            imageOps::flatten(&session.state),
+        ))
+    }
+
+    /// 失效指定皮肤下某分类的全部单件内存会话（前缀 `"{skinName}::{catDir}::"`）。
+    pub fn invalidateSessionsByPrefix(&self, skinName: &str, catDir: &str) {
+        let prefix = format!("{}::{}::", skinName, catDir);
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        sessions.retain(|k, _| !k.starts_with(&prefix));
+    }
+
+    fn invalidateWoundIfSome(&self, skinName: Option<&str>) {
+        if let Some(skin) = skinName {
+            self.woundComposite.invalidateSkin(skin);
         }
     }
 }
@@ -169,7 +204,7 @@ impl ApiLayer for CoreApi {
 
     fn loadPartImage(&self, params: LoadPartParams) -> Result<LoadPartResult, ApiError> {
         validateSegment("skinName", &params.skinName)?;
-        validateSegment("partName", &params.partName)?;
+        validatePartName(params.category, "partName", &params.partName)?;
         let skinRoot = dataPaths::resolveSkinRoot(&params.skinRoot);
         let skinDir = skinRoot.join(&params.skinName);
         let catDirName = categoryDir(params.category);
@@ -180,9 +215,12 @@ impl ApiLayer for CoreApi {
                 let pixels = imageOps::flatten(&sideState);
                 (sideState, sideActive, pixels)
             } else {
-                let pngPath = skinDir
-                    .join(catDirName)
-                    .join(format!("{}.png", params.partName));
+                let relPng = skinLoader::resolvePartRelPath(params.category, &params.partName)
+                    .ok_or_else(|| ApiError {
+                        code: "invalid_name".into(),
+                        message: format!("invalid partName: {}", params.partName),
+                    })?;
+                let pngPath = skinDir.join(relPng);
                 let decoded = skinLoader::decodePart(&pngPath)?;
                 let layer = Layer {
                     id: "layer0".into(),
@@ -215,8 +253,13 @@ impl ApiLayer for CoreApi {
     }
 
     fn discardPart(&self, params: PartIdParams) -> Result<(), ApiError> {
-        let mut sessions = lockSessions(&self.sessions)?;
-        sessions.remove(&params.partId);
+        {
+            let mut sessions = lockSessions(&self.sessions)?;
+            sessions.remove(&params.partId);
+        }
+        if let Some(skin) = woundSkinNameFromPartId(&params.partId) {
+            self.woundComposite.invalidateSkin(skin);
+        }
         Ok(())
     }
 
@@ -277,34 +320,59 @@ impl ApiLayer for CoreApi {
     }
 
     fn savePart(&self, params: SavePartParams) -> Result<(), ApiError> {
-        let sessions = lockSessions(&self.sessions)?;
-        let session = sessions
-            .get(&params.partId)
-            .ok_or_else(|| notLoaded(&params.partId))?;
-        let pixels = imageOps::flattenPersisted(&session.state);
-        let target = dataPaths::resolvePath(&params.targetPath);
-        imageOps::savePng(&target, session.state.width, session.state.height, &pixels)?;
+        let woundSkinToInvalidate = {
+            let sessions = lockSessions(&self.sessions)?;
+            let session = sessions
+                .get(&params.partId)
+                .ok_or_else(|| notLoaded(&params.partId))?;
+            let pixels = imageOps::flattenPersisted(&session.state);
+            let target = dataPaths::resolvePath(&params.targetPath);
+            imageOps::savePng(&target, session.state.width, session.state.height, &pixels)?;
 
-        if target == session.canonicalPngPath() {
-            if let Err(e) = layerSidecar::save(
-                &session.skinDir,
-                session.categoryDir,
-                &session.partName,
-                &session.state,
-                session.activeLayerIndex,
-            ) {
-                eprintln!("[savePart] sidecar 写盘失败：{}", e.message);
+            if target == session.canonicalPngPath() {
+                if let Err(e) = layerSidecar::save(
+                    &session.skinDir,
+                    session.categoryDir,
+                    &session.partName,
+                    &session.state,
+                    session.activeLayerIndex,
+                ) {
+                    eprintln!("[savePart] sidecar 写盘失败：{}", e.message);
+                }
             }
+            if session.categoryDir == "WoundView" {
+                woundSkinNameFromPartId(&params.partId)
+                    .map(str::to_string)
+                    .or_else(|| {
+                        session
+                            .skinDir
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .map(str::to_string)
+                    })
+            } else {
+                None
+            }
+        };
+        // 在释放单件会话锁后失效组合缓存，保持与组合侧一致的无交叉加锁顺序。
+        if let Some(skin) = woundSkinToInvalidate {
+            self.woundComposite.invalidateSkin(&skin);
         }
         Ok(())
     }
 
     fn resizePart(&self, params: ResizePartParams) -> Result<ResizePartResult, ApiError> {
-        partManage::resizePart(&self.sessions, params)
+        let skin = woundSkinNameFromPartId(&params.partId).map(str::to_string);
+        let res = partManage::resizePart(&self.sessions, params)?;
+        self.invalidateWoundIfSome(skin.as_deref());
+        Ok(res)
     }
 
     fn resizeCanvas(&self, params: ResizeCanvasParams) -> Result<ResizeCanvasResult, ApiError> {
-        partManage::resizeCanvas(&self.sessions, params)
+        let skin = woundSkinNameFromPartId(&params.partId).map(str::to_string);
+        let res = partManage::resizeCanvas(&self.sessions, params)?;
+        self.invalidateWoundIfSome(skin.as_deref());
+        Ok(res)
     }
 
     fn getBaseSize(&self, params: GetBaseSizeParams) -> Result<GetBaseSizeResult, ApiError> {
@@ -326,22 +394,34 @@ impl ApiLayer for CoreApi {
     }
 
     fn createPart(&self, params: CreatePartParams) -> Result<CreatePartResult, ApiError> {
-        partManage::createPart(params)
+        let skin = (params.category == PartCategory::WoundView).then(|| params.skinName.clone());
+        let res = partManage::createPart(params)?;
+        self.invalidateWoundIfSome(skin.as_deref());
+        Ok(res)
     }
 
     fn createPartFromTemplate(
         &self,
         params: CreatePartFromTemplateParams,
     ) -> Result<CreatePartResult, ApiError> {
-        partManage::createPartFromTemplate(params)
+        let skin = (params.category == PartCategory::WoundView).then(|| params.skinName.clone());
+        let res = partManage::createPartFromTemplate(params)?;
+        self.invalidateWoundIfSome(skin.as_deref());
+        Ok(res)
     }
 
     fn copyPart(&self, params: CopyPartParams) -> Result<CreatePartResult, ApiError> {
-        partManage::copyPart(&self.sessions, params)
+        let skin = (params.category == PartCategory::WoundView).then(|| params.skinName.clone());
+        let res = partManage::copyPart(&self.sessions, params)?;
+        self.invalidateWoundIfSome(skin.as_deref());
+        Ok(res)
     }
 
     fn deletePart(&self, params: DeletePartParams) -> Result<(), ApiError> {
-        partManage::deletePart(&self.sessions, params)
+        let skin = (params.category == PartCategory::WoundView).then(|| params.skinName.clone());
+        partManage::deletePart(&self.sessions, params)?;
+        self.invalidateWoundIfSome(skin.as_deref());
+        Ok(())
     }
 
     fn copyLayerToPart(&self, params: CopyLayerToPartParams) -> Result<LayersSnapshot, ApiError> {
@@ -439,14 +519,24 @@ impl ApiLayer for CoreApi {
         let includeBlood = params.includeBlood.unwrap_or(false);
         let skinDir = dataPaths::resolvePath(&params.skinRoot);
         let zipPath = dataPaths::resolvePath(&params.zipPath);
-        let n = skinLoader::exportSkinPack(&skinDir, &zipPath, layout, includeBlood)?;
+        let n = skinLoader::exportSkinPackWithOptions(
+            &skinDir,
+            &zipPath,
+            skinLoader::ExportPackOptions {
+                layout,
+                includeBlood,
+                includeMenu: params.includeMenu,
+            },
+        )?;
         Ok(ExportSkinPackResult { fileCount: n })
     }
 
     fn importSkinPack(&self, params: ImportSkinPackParams) -> Result<ImportResult, ApiError> {
         let zipPath = dataPaths::resolvePath(&params.zipPath);
         let skinDir = dataPaths::resolvePath(&params.skinRoot);
-        skinLoader::importSkinPack(&zipPath, &skinDir, params.overwrite)
+        let res = skinLoader::importSkinPack(&zipPath, &skinDir, params.overwrite)?;
+        self.woundComposite.invalidateAll();
+        Ok(res)
     }
 
     fn setAssemblyOverride(&self, params: SetAssemblyOverrideParams) -> Result<(), ApiError> {
@@ -538,7 +628,7 @@ impl ApiLayer for CoreApi {
 
     fn loadZones(&self, params: LoadZonesParams) -> Result<LoadZonesResult, ApiError> {
         validateSegment("skinName", &params.skinName)?;
-        validateSegment("partName", &params.partName)?;
+        validatePartName(params.category, "partName", &params.partName)?;
         let root = dataPaths::resolveSkinRoot(&params.skinRoot);
         let catDir = categoryDir(params.category);
         let maskFile = zones::maskPath(&root, &params.skinName, catDir, &params.partName);
@@ -551,10 +641,13 @@ impl ApiLayer for CoreApi {
                     .ok()
                     .and_then(|s| s.get(&partId).map(|ps| (ps.state.width, ps.state.height)));
                 let (w, h) = dimsFromSession.unwrap_or_else(|| {
-                    let partPng = root
-                        .join(&params.skinName)
-                        .join(catDir)
-                        .join(format!("{}.png", params.partName));
+                    let partPng = skinLoader::resolvePartRelPath(params.category, &params.partName)
+                        .map(|rel| root.join(&params.skinName).join(rel))
+                        .unwrap_or_else(|| {
+                            root.join(&params.skinName)
+                                .join(catDir)
+                                .join(format!("{}.png", params.partName))
+                        });
                     skinLoader::decodePart(&partPng)
                         .map(|d| (d.width, d.height))
                         .unwrap_or((0, 0))
@@ -574,7 +667,7 @@ impl ApiLayer for CoreApi {
 
     fn saveZones(&self, params: SaveZonesParams) -> Result<(), ApiError> {
         validateSegment("skinName", &params.skinName)?;
-        validateSegment("partName", &params.partName)?;
+        validatePartName(params.category, "partName", &params.partName)?;
         let root = dataPaths::resolveSkinRoot(&params.skinRoot);
         let catDir = categoryDir(params.category);
         let maskFile = zones::maskPath(&root, &params.skinName, catDir, &params.partName);
@@ -594,6 +687,20 @@ pub(super) fn validateSegment<'a>(field: &str, value: &'a str) -> Result<&'a str
     Ok(value)
 }
 
+pub(super) fn validatePartName<'a>(
+    cat: PartCategory,
+    field: &str,
+    value: &'a str,
+) -> Result<&'a str, ApiError> {
+    if !skinLoader::isValidPartName(cat, value) {
+        return Err(ApiError {
+            code: "invalid_name".into(),
+            message: format!("invalid {}: {}", field, value),
+        });
+    }
+    Ok(value)
+}
+
 fn wingsConfigPath(skinRoot: &str, skinName: &str) -> PathBuf {
     dataPaths::resolveSkinRoot(skinRoot)
         .join(skinName)
@@ -602,30 +709,10 @@ fn wingsConfigPath(skinRoot: &str, skinName: &str) -> PathBuf {
 
 fn defaultWingsConfig() -> WingsConfig {
     WingsConfig {
-        wingUL: WingPieceConfig {
-            x: -2,
-            y: -8,
-            rotation: 314.0,
-            zOrder: 5,
-        },
-        wingDL: WingPieceConfig {
-            x: -1,
-            y: -10,
-            rotation: 0.0,
-            zOrder: 4,
-        },
-        wingUR: WingPieceConfig {
-            x: -2,
-            y: -9,
-            rotation: 318.0,
-            zOrder: 5,
-        },
-        wingDR: WingPieceConfig {
-            x: 0,
-            y: -12,
-            rotation: 0.0,
-            zOrder: 4,
-        },
+        wingUL: WingPieceConfig { x: -2, y: -8, rotation: 314.0, zOrder: 5 },
+        wingDL: WingPieceConfig { x: -1, y: -10, rotation: 0.0, zOrder: 4 },
+        wingUR: WingPieceConfig { x: -2, y: -9, rotation: 318.0, zOrder: 5 },
+        wingDR: WingPieceConfig { x: 0, y: -12, rotation: 0.0, zOrder: 4 },
     }
 }
 
@@ -638,13 +725,7 @@ pub(super) fn emptyPixelDiff() -> PixelDiff {
 }
 
 pub(crate) fn categoryDir(category: PartCategory) -> &'static str {
-    match category {
-        PartCategory::Body => "Body",
-        PartCategory::Head => "Head",
-        PartCategory::Wings => "Wings",
-        PartCategory::Accessories => "Accessories",
-        PartCategory::Blood => "Blood",
-    }
+    category.dirName()
 }
 
 pub(crate) fn categoryFromDir(d: &str) -> PartCategory {
@@ -653,6 +734,8 @@ pub(crate) fn categoryFromDir(d: &str) -> PartCategory {
         "Head" => PartCategory::Head,
         "Wings" => PartCategory::Wings,
         "Blood" => PartCategory::Blood,
+        "WoundView" => PartCategory::WoundView,
+        "Menu" => PartCategory::Menu,
         _ => PartCategory::Accessories,
     }
 }
@@ -675,6 +758,13 @@ pub(super) fn lockSessions(
     sessions: &Mutex<HashMap<String, PartSession>>,
 ) -> Result<std::sync::MutexGuard<'_, HashMap<String, PartSession>>, ApiError> {
     Ok(sessions.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+fn woundSkinNameFromPartId(partId: &str) -> Option<&str> {
+    let mut parts = partId.splitn(3, "::");
+    let skin = parts.next()?;
+    let cat = parts.next()?;
+    (cat == "WoundView").then_some(skin)
 }
 
 pub(super) fn nowMillis() -> i64 {

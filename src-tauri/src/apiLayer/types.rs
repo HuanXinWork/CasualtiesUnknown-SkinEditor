@@ -487,6 +487,10 @@ pub struct SaveWorkspaceParams {
     pub theme: ThemeConfig,
 }
 
+fn defaultTrue() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExportSkinPackParams {
     pub skinRoot: String,
@@ -495,6 +499,8 @@ pub struct ExportSkinPackParams {
     pub layout: Option<String>,
     #[serde(default)]
     pub includeBlood: Option<bool>,
+    #[serde(default = "defaultTrue")]
+    pub includeMenu: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -91,6 +91,7 @@ pub async fn serve(config: HttpConfig, api: SharedApi) {
         .route("/api/blood/save", post(handleSaveBloodConfig))
         .route("/api/zones/load", post(handleLoadZones))
         .route("/api/zones/save", post(handleSaveZones))
+        .merge(crate::httpServerExt::routes())
         .with_state(api)
         .fallback(handleStatic);
 
@@ -140,7 +141,7 @@ fn mimeOf(path: &str) -> &'static str {
     }
 }
 
-fn intoResponse<T: serde::Serialize>(result: Result<T, ApiError>) -> Response {
+pub(crate) fn intoResponse<T: serde::Serialize>(result: Result<T, ApiError>) -> Response {
     match result {
         Ok(value) => Json(value).into_response(),
         Err(err) => (statusFor(&err.code), Json(err)).into_response(),
@@ -154,7 +155,8 @@ fn statusFor(code: &str) -> StatusCode {
         | "layer_not_found"
         | "capture_not_found"
         | "accessory_not_found"
-        | "template_not_found" => StatusCode::NOT_FOUND,
+        | "template_not_found"
+        | "template_missing" => StatusCode::NOT_FOUND,
         "nothing_to_undo" | "nothing_to_redo" => StatusCode::CONFLICT,
         c if c.ends_with("_failed") || c == "lock_poisoned" => StatusCode::INTERNAL_SERVER_ERROR,
         _ => StatusCode::BAD_REQUEST,

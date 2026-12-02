@@ -120,6 +120,18 @@ async function httpPost<T>(path: string, body: unknown): Promise<T> {
   return (await resp.json()) as T;
 }
 
+/** 统一派发 POST/IPC 业务接口（Tauri 端自动按 `{ params }` 包装以匹配后端命令签名）。 */
+export function callApi<T, P = Record<string, unknown>>(
+  tauriCmd: string,
+  httpPath: string,
+  params: P,
+): Promise<T> {
+  if (getRuntimeMode() === "tauri") {
+    return tauriInvoke<T>(tauriCmd, { params });
+  }
+  return httpPost<T>(httpPath, params);
+}
+
 export function listSkins(skinRoot: string): Promise<string[]> {
   if (getRuntimeMode() === "tauri") {
     return tauriInvoke<string[]>("api_listSkins", { params: { skinRoot } });
@@ -537,13 +549,15 @@ export function exportSkinPack(
   zipPath: string,
   layout: ExportLayout = "categorized",
   includeBlood: boolean = false,
+  includeMenu: boolean = true,
 ): Promise<ExportSkinPackResult> {
-  if (getRuntimeMode() === "tauri") {
-    return tauriInvoke<ExportSkinPackResult>("api_exportSkinPack", {
-      params: { skinRoot, zipPath, layout, includeBlood },
-    });
-  }
-  return httpPost<ExportSkinPackResult>("/api/skinPack/export", { skinRoot, zipPath, layout, includeBlood });
+  return callApi<ExportSkinPackResult>("api_exportSkinPack", "/api/skinPack/export", {
+    skinRoot,
+    zipPath,
+    layout,
+    includeBlood,
+    includeMenu,
+  });
 }
 
 export function importSkinPack(
@@ -725,3 +739,8 @@ export function isPickActive(): Promise<boolean> {
   if (getRuntimeMode() !== "tauri") return Promise.resolve(false);
   return tauriInvoke<boolean>("api_isPickActive", {}).catch(() => false);
 }
+
+export * from "./wound";
+export * from "./menu";
+export * from "./dialogue";
+export * from "./autoGen";

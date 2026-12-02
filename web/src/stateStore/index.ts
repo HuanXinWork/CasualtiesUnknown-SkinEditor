@@ -83,6 +83,12 @@ export interface SessionState {
   switchSaveBehavior: "ask" | "auto" | "save" | "";
   softBrushHardness: number;
   dirtyPartIds: string[];
+  woundCompositeActive: boolean;
+  woundSpecies: string;
+  menuSpecies: string;
+  woundViewVersion: number;
+  menuPreviewVersion: number;
+  dialogueVersion: number;
 }
 
 export interface Store<T> {
@@ -146,6 +152,12 @@ function buildInitialState(): SessionState {
     switchSaveBehavior: "",
     softBrushHardness: 128,
     dirtyPartIds: [],
+    woundCompositeActive: false,
+    woundSpecies: "",
+    menuSpecies: "",
+    woundViewVersion: 0,
+    menuPreviewVersion: 0,
+    dialogueVersion: 0,
   };
 }
 
@@ -173,14 +185,29 @@ export interface ParsedPartId {
   partName: string;
 }
 
-const VALID_CATEGORIES = new Set<string>(["Body", "Head", "Wings", "Accessories", "Blood"]);
+const VALID_CATEGORIES = new Set<string>([
+  "Body",
+  "Head",
+  "Wings",
+  "Accessories",
+  "Blood",
+  "WoundView",
+  "Menu",
+]);
 
-/** 解析 `skinName::Category::partName` 会话键。 */
+/** 解析 `skinName::Category::partName` 会话键；`WoundView` / `Menu` 允许两段物种前缀。 */
 export function parsePartId(partId: string): ParsedPartId | null {
   const parts = partId.split("::");
   if (parts.length !== 3) return null;
   const [skinName, category, partName] = parts;
   if (!skinName || !partName || !VALID_CATEGORIES.has(category)) return null;
+  if (skinName.includes("..") || skinName.includes("/") || skinName.includes("\\")) return null;
+  if (partName.includes("..") || partName.includes("\\")) return null;
+  if (partName.includes("/")) {
+    if (category !== "WoundView" && category !== "Menu") return null;
+    const segments = partName.split("/");
+    if (segments.length !== 2 || !segments[0] || !segments[1]) return null;
+  }
   return { skinName, category: category as PartCategory, partName };
 }
 
@@ -255,6 +282,28 @@ export function bumpCanvasSizeVersion(info?: CanvasSizeInfo): void {
     ...(info ? { lastResizedCanvas: info } : {}),
   });
 }
+
+export function bumpWoundViewVersion(): void {
+  const v = sessionStore.getState().woundViewVersion ?? 0;
+  sessionStore.setState({ woundViewVersion: v + 1 });
+}
+
+export function bumpMenuPreviewVersion(): void {
+  const v = sessionStore.getState().menuPreviewVersion ?? 0;
+  sessionStore.setState({ menuPreviewVersion: v + 1 });
+}
+
+export function bumpDialogueVersion(): void {
+  const v = sessionStore.getState().dialogueVersion ?? 0;
+  sessionStore.setState({ dialogueVersion: v + 1 });
+}
+
+export {
+  getActivePaintSurface,
+  getDirtyPaintSurfaces,
+  registerPaintSurface,
+  type PaintSurfaceHandler,
+} from "./surfaceRegistry";
 
 /** 统一校验柔笔刷硬度为合法 u8（0..255）；兼容历史工作区保存的 (0, 1) 浮点值。 */
 export function normalizeSoftBrushHardness(value: unknown): number {

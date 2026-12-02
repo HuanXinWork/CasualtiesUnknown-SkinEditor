@@ -1,6 +1,13 @@
 // 与 Rust 后端 serde 结构体字段 1:1 对齐的共享数据模型。
 
-export type PartCategory = "Body" | "Head" | "Wings" | "Accessories" | "Blood";
+export type PartCategory =
+  | "Body"
+  | "Head"
+  | "Wings"
+  | "Accessories"
+  | "Blood"
+  | "WoundView"
+  | "Menu";
 
 export type Orientation = "front" | "back";
 
@@ -16,6 +23,8 @@ export interface Skin {
   accessories: PartInfo[];
   accessoryConfigs: AccessoryEntry[];
   blood: PartInfo[];
+  woundView?: PartInfo[];
+  menu?: PartInfo[];
 }
 
 export interface PartInfo {

@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "preserveAspect": true,
+  "pointFilter": true,
+  "hideOriginalOutline": true,
+  "hideOriginalShine": true,
+  "hideOriginalSelectFrame": true,
+  "portraitOffsetX": 0,
+  "portraitOffsetY": 0,
+  "portraitScale": 1.0,
+  "selectOffsetX": 0,
+  "selectOffsetY": 0,
+  "selectScale": 1.0,
+  "titleOffsetX": 0,
+  "titleOffsetY": 0,
+  "selectName": "[SAW-01] \"Experiment\"",
+  "selectDesc": "[FAMILY] \"Canine\"\n[CALLOUT_QUOTE] \"H-huh? Me? Is it my time to go..?\"\n[SUCCESS_PREDICTION] \"0.00374%\"\n[NOTES] \"Uninteresting\"",
+  "selectQuirks": "[CANINE] - Your stomach doesn't play well with theobromine.\n[BIOLUMINESCENT_SIGHT] - In an emergency, you're your own light source.",
+  "locales": {
+    "zh-CN": {
+      "selectName": "[SAW-01] “Experiment”",
+      "selectDesc": "[生物分类] —— “犬科”\n[临行之言] —— “啊？我吗？还是轮到我了吗...？”\n[成功几率] —— “0.00374%”\n[备注] —— “无趣乏味”",
+      "selectQuirks": "[犬科烙印] —— 你的胃难以容忍可可碱。\n[生物荧光] —— 在紧急情况下，你自己就是一个光源。"
+    }
+  }
+}

@@ -21,6 +21,7 @@ import {
   pushHistoryRecord,
   sessionStore,
 } from "../stateStore";
+import { getActivePaintSurface, subscribePaintSurfaceState } from "../stateStore/surfaceRegistry";
 import { flushWorkspace, replaceWorkspaceCache } from "../stateStore/workspacePersist";
 import { guardUnsavedCurrentPart } from "../partPanel/partSwitchGuard";
 import { mountThemeButton } from "../themeSettings";
@@ -41,6 +42,7 @@ import {
 import { mountSettingsPopover } from "../settingsPanel";
 import { openSoftBrushDialog } from "./softBrushDialog";
 import { attachGlobalShortcuts, registerAction, setShortcutContext } from "../shortcuts";
+import { openDialogueModal } from "../dialoguePanel";
 
 const BRUSH_MIN = 1;
 const BRUSH_MAX = 32;
@@ -83,6 +85,7 @@ export function mountToolPanel(
     `<span class="toolbar-sep" aria-hidden="true"></span>` +
     `<div data-role="actions" style="display:flex;align-items:center;gap:4px;">` +
     `<button class="btn cp-tool-btn" data-role="save-part">${ICON_SAVE}</button>` +
+    `<button class="btn cp-tool-btn" data-role="dialogue-open" style="font-size:12px;padding:3px 8px;"></button>` +
     `<button class="btn cp-tool-btn" data-role="export-pack">${ICON_EXPORT}</button>` +
     `<button class="btn cp-tool-btn" data-role="import-pack">${ICON_IMPORT}</button>` +
     `<span data-role="lang-host" style="display:inline-flex;"></span>` +
@@ -109,7 +112,9 @@ export function mountToolPanel(
   const exportBtn = container.querySelector<HTMLButtonElement>('[data-role="export-pack"]')!;
   const importBtn = container.querySelector<HTMLButtonElement>('[data-role="import-pack"]')!;
   const saveBtn = container.querySelector<HTMLButtonElement>('[data-role="save-part"]')!;
+  const dialogueBtn = container.querySelector<HTMLButtonElement>('[data-role="dialogue-open"]')!;
   const settingsBtn = container.querySelector<HTMLButtonElement>('[data-role="settings-toggle"]')!;
+  dialogueBtn.addEventListener("click", () => openDialogueModal(skinRoot));
   const resetLayoutBtn = container.querySelector<HTMLButtonElement>('[data-role="reset-layout"]')!;
   const langHost = container.querySelector<HTMLSpanElement>('[data-role="lang-host"]')!;
   const themeHost = container.querySelector<HTMLSpanElement>('[data-role="theme-host"]')!;
@@ -136,6 +141,8 @@ export function mountToolPanel(
     redoBtn.title = t("toolPanel.redo");
     historyToggleBtn.title = t("toolPanel.history");
     saveBtn.title = t("settings.action_save");
+    dialogueBtn.textContent = t("toolPanel.dialogue");
+    dialogueBtn.title = t("toolPanel.dialogueTitle");
     settingsBtn.title = t("settings.title");
     exportBtn.title = t("toolPanel.export");
     importBtn.title = t("toolPanel.importPack");
@@ -146,6 +153,8 @@ export function mountToolPanel(
 
   function renderFromState(): void {
     const { activeTool, brushSize, currentPartId } = sessionStore.getState();
+    const activeSurface = getActivePaintSurface();
+    const hasTarget = activeSurface !== null || currentPartId !== null;
     brushBtn.classList.toggle("btn-primary", activeTool === "brush");
     softBrushBtn.classList.toggle("btn-primary", activeTool === "softBrush");
     eraserBtn.classList.toggle("btn-primary", activeTool === "eraser");
@@ -158,9 +167,13 @@ export function mountToolPanel(
     sizeValEl.textContent = String(brushSize);
     sizeDecBtn.disabled = brushSize <= BRUSH_MIN;
     sizeIncBtn.disabled = brushSize >= BRUSH_MAX;
-    undoBtn.disabled = currentPartId === null;
-    redoBtn.disabled = currentPartId === null;
-    saveBtn.disabled = savingNow || currentPartId === null;
+    undoBtn.disabled = activeSurface
+      ? (activeSurface.canUndo ? !activeSurface.canUndo() : false)
+      : currentPartId === null;
+    redoBtn.disabled = activeSurface
+      ? (activeSurface.canRedo ? !activeSurface.canRedo() : false)
+      : currentPartId === null;
+    saveBtn.disabled = savingNow || !hasTarget;
     applyTexts();
   }
 
@@ -199,6 +212,18 @@ export function mountToolPanel(
   });
 
   function runHistory(kind: "undo" | "redo"): void {
+    const activeSurface = getActivePaintSurface();
+    if (activeSurface) {
+      if (kind === "undo" && activeSurface.canUndo && !activeSurface.canUndo()) return;
+      if (kind === "redo" && activeSurface.canRedo && !activeSurface.canRedo()) return;
+      const op = kind === "undo" ? activeSurface.undo() : activeSurface.redo();
+      void op
+        .then(() => renderFromState())
+        .catch((e: ApiError) => {
+          console.warn(`[toolPanel] ${kind} failed: ${e?.message ?? String(e)}`);
+        });
+      return;
+    }
     const { currentPartId } = sessionStore.getState();
     if (!currentPartId) return;
     const promise = kind === "undo" ? apiUndo(currentPartId) : apiRedo(currentPartId);
@@ -256,6 +281,23 @@ export function mountToolPanel(
 
   function runSave(): void {
     if (savingNow) return;
+    const activeSurface = getActivePaintSurface();
+    if (activeSurface) {
+      const label = activeSurface.getDirtyLabel?.() ?? activeSurface.id;
+      savingNow = true;
+      renderFromState();
+      activeSurface
+        .save()
+        .then(() => {
+          showToast(`✓ ${label}`, "info");
+        })
+        .catch((e: ApiError) => showToast(e?.message ?? String(e), "error"))
+        .finally(() => {
+          savingNow = false;
+          renderFromState();
+        });
+      return;
+    }
     const { currentPartId } = sessionStore.getState();
     if (!currentPartId) return;
     const parsed = parsePartId(currentPartId);
@@ -335,7 +377,7 @@ export function mountToolPanel(
     }
     if (!path) return;
     exportBtn.disabled = true;
-    exportSkinPack(skinDir, path, opts.layout, opts.includeBlood)
+    exportSkinPack(skinDir, path, opts.layout, opts.includeBlood, opts.includeMenu)
       .then((r) => {
         showToast(t("toolPanel.exportSuccess").replace("{n}", String(r.fileCount)), "info");
       })
@@ -412,10 +454,12 @@ export function mountToolPanel(
   });
 
   const unsubscribe = sessionStore.subscribe(renderFromState);
+  const unsubSurface = subscribePaintSurfaceState(renderFromState);
   renderFromState();
 
   return () => {
     unsubscribe();
+    unsubSurface();
     langUnsubscribe();
     langUnsubscribe2();
     themeUnsubscribe();
@@ -517,7 +561,11 @@ function mountHistoryPopover(triggerBtn: HTMLElement): () => void {
   };
 }
 
-function pickExportOptions(): Promise<{ layout: "flat" | "categorized"; includeBlood: boolean } | null> {
+function pickExportOptions(): Promise<{
+  layout: "flat" | "categorized";
+  includeBlood: boolean;
+  includeMenu: boolean;
+} | null> {
   return new Promise((resolve) => {
     const overlay = document.createElement("div");
     overlay.dataset.modalOpen = "true";
@@ -557,13 +605,23 @@ function pickExportOptions(): Promise<{ layout: "flat" | "categorized"; includeB
     card.appendChild(radioGroup);
 
     const bloodRow = document.createElement("label");
-    bloodRow.style.cssText = "display:flex;gap:8px;align-items:center;cursor:pointer;margin-bottom:14px;";
+    bloodRow.style.cssText = "display:flex;gap:8px;align-items:center;cursor:pointer;margin-bottom:8px;";
     const bloodCb = document.createElement("input");
     bloodCb.type = "checkbox";
     const bloodSpan = document.createElement("span");
     bloodSpan.textContent = t("toolPanel.exportIncludeBloodPrompt");
     bloodRow.append(bloodCb, bloodSpan);
     card.appendChild(bloodRow);
+
+    const menuRow = document.createElement("label");
+    menuRow.style.cssText = "display:flex;gap:8px;align-items:center;cursor:pointer;margin-bottom:14px;";
+    const menuCb = document.createElement("input");
+    menuCb.type = "checkbox";
+    menuCb.checked = true;
+    const menuSpan = document.createElement("span");
+    menuSpan.textContent = t("toolPanel.exportIncludeMenu");
+    menuRow.append(menuCb, menuSpan);
+    card.appendChild(menuRow);
 
     const btnRow = document.createElement("div");
     btnRow.style.cssText = "display:flex;justify-content:flex-end;gap:8px;";
@@ -578,7 +636,9 @@ function pickExportOptions(): Promise<{ layout: "flat" | "categorized"; includeB
     btnRow.append(cancelBtn, confirmBtn);
     card.appendChild(btnRow);
 
-    function close(result: { layout: "flat" | "categorized"; includeBlood: boolean } | null): void {
+    function close(
+      result: { layout: "flat" | "categorized"; includeBlood: boolean; includeMenu: boolean } | null,
+    ): void {
       document.removeEventListener("keydown", onKey, true);
       overlay.remove();
       resolve(result);
@@ -599,7 +659,7 @@ function pickExportOptions(): Promise<{ layout: "flat" | "categorized"; includeB
       const checkedRadio = card.querySelector<HTMLInputElement>('input[type="radio"]:checked');
       const picked: "flat" | "categorized" =
         checkedRadio?.value === "flat" ? "flat" : "categorized";
-      close({ layout: picked, includeBlood: bloodCb.checked });
+      close({ layout: picked, includeBlood: bloodCb.checked, includeMenu: menuCb.checked });
     });
     document.addEventListener("keydown", onKey, true);
     document.body.appendChild(overlay);

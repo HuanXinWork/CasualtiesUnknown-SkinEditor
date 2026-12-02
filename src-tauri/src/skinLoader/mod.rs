@@ -2,15 +2,23 @@
 #![allow(non_snake_case)]
 
 mod pack;
-pub use pack::{exportSkinPack, importSkinPack, writeBaseSizesForSkin, ExportLayout, ImportResult};
+mod packClassify;
+pub use pack::{
+    exportSkinPack, exportSkinPackWithOptions, importSkinPack, writeBaseSizesForSkin,
+    ExportLayout, ExportPackOptions, ImportResult,
+};
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::accessories::{self, AccessoryEntry};
 use crate::apiLayer::ApiError;
+use crate::dataPaths;
+
+/// `WoundView/` 与 `Menu/` 下允许的一级物种覆盖子目录白名单，与 SkinSync 物种目录名对齐。
+pub const SPECIES_SUBDIRS: &[&str] = &["Experiment", "Milky", "Dune"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Skin {
@@ -24,6 +32,10 @@ pub struct Skin {
     pub accessoryConfigs: Vec<AccessoryEntry>,
     #[serde(default)]
     pub blood: Vec<PartInfo>,
+    #[serde(default)]
+    pub woundView: Vec<PartInfo>,
+    #[serde(default)]
+    pub menu: Vec<PartInfo>,
 }
 
 pub type Stage = Skin;
@@ -44,18 +56,68 @@ pub enum PartCategory {
     Wings,
     Accessories,
     Blood,
+    WoundView,
+    Menu,
 }
 
 impl PartCategory {
-    fn dirName(self) -> &'static str {
+    pub fn dirName(self) -> &'static str {
         match self {
             PartCategory::Body => "Body",
             PartCategory::Head => "Head",
             PartCategory::Wings => "Wings",
             PartCategory::Accessories => "Accessories",
             PartCategory::Blood => "Blood",
+            PartCategory::WoundView => "WoundView",
+            PartCategory::Menu => "Menu",
         }
     }
+}
+
+pub fn isSpeciesSubdir(name: &str) -> bool {
+    SPECIES_SUBDIRS.contains(&name)
+}
+
+/// 将物种名/角色编号别名规范化为标准目录名（对齐 SkinSync `MenuPortraitConfigLoader.TryParseCharType`）。
+pub fn canonicalSpeciesName(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    if trimmed == "0"
+        || trimmed.eq_ignore_ascii_case("Experiment")
+        || trimmed.eq_ignore_ascii_case("Exp")
+    {
+        Some("Experiment")
+    } else if trimmed == "1" || trimmed.eq_ignore_ascii_case("Milky") {
+        Some("Milky")
+    } else if trimmed == "2" || trimmed.eq_ignore_ascii_case("Dune") {
+        Some("Dune")
+    } else {
+        None
+    }
+}
+
+/// 校验部件名是否安全：`WoundView`/`Menu` 放行单段或白名单 `<Species>/<stem>` 两段，其余分类严格限制单段。
+pub fn isValidPartName(cat: PartCategory, name: &str) -> bool {
+    if matches!(cat, PartCategory::WoundView | PartCategory::Menu) {
+        if let Some((species, stem)) = name.split_once('/') {
+            return isSpeciesSubdir(species) && dataPaths::isValidSingleSegment(stem);
+        }
+    }
+    dataPaths::isValidSingleSegment(name)
+}
+
+/// 按分类与安全校验构造相对于皮肤目录的 PNG 路径（如 `WoundView/Experiment/headoutline.png`）。
+pub fn resolvePartRelPath(cat: PartCategory, name: &str) -> Option<PathBuf> {
+    if !isValidPartName(cat, name) {
+        return None;
+    }
+    let mut rel = PathBuf::from(cat.dirName());
+    if let Some((species, stem)) = name.split_once('/') {
+        rel.push(species);
+        rel.push(format!("{}.png", stem));
+    } else {
+        rel.push(format!("{}.png", name));
+    }
+    Some(rel)
 }
 
 pub struct DecodedPart {
@@ -81,6 +143,8 @@ pub fn scanSkin(skinsRoot: &Path, skinName: &str) -> Skin {
             accessories: vec![],
             accessoryConfigs: vec![],
             blood: vec![],
+            woundView: vec![],
+            menu: vec![],
         };
     }
     Skin {
@@ -93,6 +157,8 @@ pub fn scanSkin(skinsRoot: &Path, skinName: &str) -> Skin {
             skinsRoot, skinName,
         )),
         blood: scanCategory(&skinDir, PartCategory::Blood),
+        woundView: scanCategory(&skinDir, PartCategory::WoundView),
+        menu: scanCategory(&skinDir, PartCategory::Menu),
     }
 }
 
@@ -111,10 +177,28 @@ pub fn listSkins(skinsRoot: &Path) -> Vec<String> {
 
 fn scanCategory(stageDir: &Path, category: PartCategory) -> Vec<PartInfo> {
     let categoryDir = stageDir.join(category.dirName());
-    let Ok(entries) = fs::read_dir(&categoryDir) else {
+    if !categoryDir.is_dir() {
         return vec![];
-    };
+    }
     let mut parts = Vec::new();
+    scanPngDir(&categoryDir, category, None, &mut parts);
+    // 仅对 WoundView / Menu 扫描白名单一级物种目录，确保产物名可无损回传 `resolvePartRelPath`。
+    if matches!(category, PartCategory::WoundView | PartCategory::Menu) {
+        for &species in SPECIES_SUBDIRS {
+            let subDir = categoryDir.join(species);
+            if subDir.is_dir() {
+                scanPngDir(&subDir, category, Some(species), &mut parts);
+            }
+        }
+    }
+    parts.sort_by(|a, b| a.name.cmp(&b.name));
+    parts
+}
+
+fn scanPngDir(dir: &Path, category: PartCategory, speciesPrefix: Option<&str>, out: &mut Vec<PartInfo>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_file() || !isPng(&path) {
@@ -125,15 +209,19 @@ fn scanCategory(stageDir: &Path, category: PartCategory) -> Vec<PartInfo> {
         if fname.to_ascii_lowercase().ends_with(".zones.png") {
             continue;
         }
-        let name = path
+        let stem = path
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let name = match speciesPrefix {
+            Some(species) => format!("{}/{}", species, stem),
+            None => stem,
+        };
         let (width, height, corrupted) = match readPngDimensions(&path) {
             Some((w, h)) => (w, h, false),
             None => (0, 0, true),
         };
-        parts.push(PartInfo {
+        out.push(PartInfo {
             name,
             category,
             width,
@@ -141,8 +229,6 @@ fn scanCategory(stageDir: &Path, category: PartCategory) -> Vec<PartInfo> {
             corrupted,
         });
     }
-    parts.sort_by(|a, b| a.name.cmp(&b.name));
-    parts
 }
 
 pub(super) fn isPng(path: &Path) -> bool {
@@ -340,5 +426,60 @@ mod tests {
     fn listSkinsReturnsEmptyWhenRootMissing() {
         let tmp = TempDir::new();
         assert!(listSkins(&tmp.path().join("doesNotExist")).is_empty());
+    }
+
+    #[test]
+    fn scanSkinScansWoundViewAndMenuWithSpeciesSubdirs() {
+        let tmp = TempDir::new();
+        let skinDir = tmp.path().join("custom");
+        let wvRoot = skinDir.join("WoundView");
+        let wvExp = wvRoot.join("Experiment");
+        let wvOther = wvRoot.join("UnknownSpecies");
+        let menuRoot = skinDir.join("Menu");
+        let menuMilky = menuRoot.join("Milky");
+        let menuDune = menuRoot.join("Dune");
+        for d in [&wvRoot, &wvExp, &wvOther, &menuRoot, &menuMilky, &menuDune] {
+            fs::create_dir_all(d).unwrap();
+        }
+        writeTinyPng(&wvRoot.join("thoraxMiddle.png"));
+        writeTinyPng(&wvRoot.join("thoraxMiddle.zones.png"));
+        writeTinyPng(&wvExp.join("headoutline.png"));
+        writeTinyPng(&wvOther.join("ignored.png"));
+        writeTinyPng(&menuRoot.join("portrait.png"));
+        writeTinyPng(&menuMilky.join("portrait.png"));
+        writeTinyPng(&menuDune.join("select.png"));
+
+        let skin = scanSkin(tmp.path(), "custom");
+        let wvNames: Vec<&str> = skin.woundView.iter().map(|p| p.name.as_str()).collect();
+        let menuNames: Vec<&str> = skin.menu.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(wvNames, vec!["Experiment/headoutline", "thoraxMiddle"]);
+        assert_eq!(menuNames, vec!["Dune/select", "Milky/portrait", "portrait"]);
+    }
+
+    #[test]
+    fn partNameValidationAndRelPathResolution() {
+        assert!(isValidPartName(PartCategory::WoundView, "headoutline"));
+        assert!(isValidPartName(PartCategory::WoundView, "Experiment/headoutline"));
+        assert!(isValidPartName(PartCategory::Menu, "Milky/portrait"));
+        assert!(isValidPartName(PartCategory::Menu, "Dune/select_frame"));
+        assert!(!isValidPartName(PartCategory::WoundView, "Other/headoutline"));
+        assert!(!isValidPartName(PartCategory::WoundView, "Experiment/a/b"));
+        assert!(!isValidPartName(PartCategory::WoundView, "Experiment/.."));
+        assert!(!isValidPartName(PartCategory::Menu, "Experiment\\portrait"));
+        assert!(!isValidPartName(PartCategory::Body, "Experiment/headoutline"));
+        assert!(isValidPartName(PartCategory::Body, "experimentUpTorso"));
+
+        assert_eq!(
+            resolvePartRelPath(PartCategory::WoundView, "Experiment/headoutline"),
+            Some(PathBuf::from("WoundView").join("Experiment").join("headoutline.png"))
+        );
+        assert_eq!(
+            resolvePartRelPath(PartCategory::Menu, "portrait"),
+            Some(PathBuf::from("Menu").join("portrait.png"))
+        );
+        assert_eq!(
+            resolvePartRelPath(PartCategory::Body, "Experiment/upTorso"),
+            None
+        );
     }
 }

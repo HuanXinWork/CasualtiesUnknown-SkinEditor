@@ -149,13 +149,114 @@ const ZH_MAP: Record<string, string> = {
   limbBlood: "肢体血迹",
 };
 
-/** 将部件文件名转换为当前语言的展示名（自动识别 `R_` 朝右前缀及 `F`/`B`/`Alt` 前后侧后缀）。 */
+const SPECIES_LABEL_CANONICAL: Record<string, string> = {
+  experiment: "Experiment",
+  milky: "Milky",
+  dune: "Dune",
+};
+
+const WOUND_AND_MENU_ZH: Record<string, string> = {
+  headoutline: "头部·外框",
+  headMiddle: "头部·内层",
+  milkheadouter: "Milky 头部·外框",
+  milkheadmiddle: "Milky 头部·内层",
+  headOuterDune: "Dune 头部·外框",
+  headMiddleDune: "Dune 头部·内层",
+  disfiguredExpWound: "毁容叠加",
+  eyeGoneExpWound: "缺眼叠加",
+  thoraxOutline: "胸部·外框",
+  thoraxMiddle: "胸部·内层",
+  abdomenOutline: "腹部·外框",
+  abdomenMiddle: "腹部·内层",
+  armOutline: "上臂·外框",
+  armMiddle: "上臂·内层",
+  forearmOutline: "前臂·外框",
+  forearmMiddle: "前臂·内层",
+  handOutline: "手·外框",
+  handMiddle: "手·内层",
+  thighOutline: "大腿·外框",
+  thighMiddle: "大腿·内层",
+  crusOutline: "小腿·外框",
+  crusMiddle: "小腿·内层",
+  footOutline: "脚·外框",
+  footMiddle: "脚·内层",
+  portrait: "主界面立绘",
+  portrait_blink1: "主界面眨眼 1",
+  portrait_blink2: "主界面眨眼 2",
+  outline: "主界面描边",
+  shine: "主界面高光",
+  select: "选角立绘",
+  select_frame: "选角白框",
+};
+
+const WOUND_AND_MENU_EN: Record<string, string> = {
+  headoutline: "Head Outline",
+  headMiddle: "Head Middle",
+  milkheadouter: "Milky Head Outline",
+  milkheadmiddle: "Milky Head Middle",
+  headOuterDune: "Dune Head Outline",
+  headMiddleDune: "Dune Head Middle",
+  disfiguredExpWound: "Disfigured Overlay",
+  eyeGoneExpWound: "Eye-Gone Overlay",
+  thoraxOutline: "Thorax Outline",
+  thoraxMiddle: "Thorax Middle",
+  abdomenOutline: "Abdomen Outline",
+  abdomenMiddle: "Abdomen Middle",
+  armOutline: "Arm Outline",
+  armMiddle: "Arm Middle",
+  forearmOutline: "Forearm Outline",
+  forearmMiddle: "Forearm Middle",
+  handOutline: "Hand Outline",
+  handMiddle: "Hand Middle",
+  thighOutline: "Thigh Outline",
+  thighMiddle: "Thigh Middle",
+  crusOutline: "Crus Outline",
+  crusMiddle: "Crus Middle",
+  footOutline: "Foot Outline",
+  footMiddle: "Foot Middle",
+  portrait: "Menu Portrait",
+  portrait_blink1: "Menu Blink 1",
+  portrait_blink2: "Menu Blink 2",
+  outline: "Menu Outline",
+  shine: "Menu Shine",
+  select: "Select Portrait",
+  select_frame: "Select Frame",
+};
+
+function lookupWoundOrMenu(stem: string, zh: boolean): string | null {
+  const map = zh ? WOUND_AND_MENU_ZH : WOUND_AND_MENU_EN;
+  if (map[stem]) return map[stem];
+  // 兼容医疗面板对称肢体镜像文件（如 armMiddleR / footOutlineL），优先于通用前/后侧解析。
+  if (stem.length > 1) {
+    const tail = stem[stem.length - 1];
+    if (tail === "L" || tail === "R") {
+      const base = map[stem.slice(0, -1)];
+      if (base) {
+        return zh ? `${base}（${tail === "L" ? "左" : "右"}）` : `${base} (${tail})`;
+      }
+    }
+  }
+  return null;
+}
+
+/** 将部件文件名转换为当前语言的展示名（支持 `<Species>/<stem>`、WoundView/Menu、以及 `R_` 与 `F`/`B`/`Alt` 词缀）。 */
 export function localizePartName(rawName: string): string {
-  if (rawName.startsWith("R_") && rawName.length > 2) {
-    const base = localizePartName(rawName.slice(2));
-    return currentLang() === "zh" ? `${base}（朝右）` : `${base} (right)`;
+  const slashIdx = rawName.indexOf("/");
+  if (slashIdx > 0 && slashIdx < rawName.length - 1) {
+    const prefix = rawName.slice(0, slashIdx);
+    const stem = rawName.slice(slashIdx + 1);
+    const canonical = SPECIES_LABEL_CANONICAL[prefix.toLowerCase()];
+    if (canonical) {
+      return `[${canonical}] ${localizePartName(stem)}`;
+    }
   }
   const zh = currentLang() === "zh";
+  const woundOrMenu = lookupWoundOrMenu(rawName, zh);
+  if (woundOrMenu) return woundOrMenu;
+  if (rawName.startsWith("R_") && rawName.length > 2) {
+    const base = localizePartName(rawName.slice(2));
+    return zh ? `${base}（朝右）` : `${base} (right)`;
+  }
   if (rawName.endsWith("Alt") && rawName.length > 3) {
     const base = localizePartName(rawName.slice(0, -3));
     return zh ? `${base}（后）` : `${base} (back)`;

@@ -21,7 +21,7 @@ use super::types::{
 };
 use super::{
     categoryDir, finalizePendingStroke, lockSessions, notLoaded, nowMillis, partIdKey,
-    validateSegment, PartSession,
+    validatePartName, validateSegment, PartSession,
 };
 
 pub(super) fn resizePart(
@@ -292,7 +292,7 @@ pub(super) fn resizeCanvas(
 
 pub(super) fn getBaseSize(params: GetBaseSizeParams) -> Result<GetBaseSizeResult, ApiError> {
     validateSegment("skinName", &params.skinName)?;
-    validateSegment("partName", &params.partName)?;
+    validatePartName(params.category, "partName", &params.partName)?;
     let skinDir = dataPaths::resolveSkinRoot(&params.skinRoot).join(&params.skinName);
     let map = baseSizes::load(&skinDir);
     let catDir = categoryDir(params.category);
@@ -438,7 +438,7 @@ fn inheritBaseSizeIfPresent(skinDir: &Path, catDirName: &str, srcName: &str, dst
 
 pub(super) fn createPart(params: CreatePartParams) -> Result<CreatePartResult, ApiError> {
     validateSegment("skinName", &params.skinName)?;
-    let name = validateSegment("fileName", params.fileName.trim())?;
+    let name = validatePartName(params.category, "fileName", params.fileName.trim())?;
     if params.width == 0
         || params.height == 0
         || params.width > imageOps::MAX_PART_DIM
@@ -451,12 +451,17 @@ pub(super) fn createPart(params: CreatePartParams) -> Result<CreatePartResult, A
     }
     let catDirName = categoryDir(params.category);
     let skinDir = dataPaths::resolveSkinRoot(&params.skinRoot).join(&params.skinName);
-    let catDir = skinDir.join(catDirName);
-    std::fs::create_dir_all(&catDir).map_err(|e| ApiError {
-        code: "io_failed".into(),
-        message: format!("mkdir {} failed: {}", catDir.display(), e),
+    let rel = skinLoader::resolvePartRelPath(params.category, name).ok_or_else(|| ApiError {
+        code: "invalid_name".into(),
+        message: format!("invalid fileName: {}", name),
     })?;
-    let dst = catDir.join(format!("{}.png", name));
+    let dst = skinDir.join(rel);
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| ApiError {
+            code: "io_failed".into(),
+            message: format!("mkdir {} failed: {}", parent.display(), e),
+        })?;
+    }
     if dst.exists() {
         return Err(ApiError {
             code: "part_exists".into(),
@@ -489,13 +494,21 @@ pub(super) fn createPartFromTemplate(
     params: CreatePartFromTemplateParams,
 ) -> Result<CreatePartResult, ApiError> {
     validateSegment("skinName", &params.skinName)?;
-    let name = validateSegment("partName", params.partName.trim())?;
-    let baseTemplateName = name.strip_prefix("R_").unwrap_or(name);
+    let name = validatePartName(params.category, "partName", params.partName.trim())?;
+    let stemOnly = name.rsplit_once('/').map(|(_, s)| s).unwrap_or(name);
+    let baseTemplateName = stemOnly.strip_prefix("R_").unwrap_or(stemOnly);
     let catDirName = categoryDir(params.category);
     let rel = format!("{}/{}.png", catDirName, name);
     let bytes = crate::embeddedTemplateBytes(&rel)
         .or_else(|| {
-            if baseTemplateName != name {
+            if stemOnly != name {
+                crate::embeddedTemplateBytes(&format!("{}/{}.png", catDirName, stemOnly))
+            } else {
+                None
+            }
+        })
+        .or_else(|| {
+            if baseTemplateName != stemOnly {
                 crate::embeddedTemplateBytes(&format!("{}/{}.png", catDirName, baseTemplateName))
             } else {
                 None
@@ -506,8 +519,11 @@ pub(super) fn createPartFromTemplate(
             message: format!("no embedded template at {}", rel),
         })?;
     let skinDir = dataPaths::resolveSkinRoot(&params.skinRoot).join(&params.skinName);
-    let catDir = skinDir.join(catDirName);
-    let dst = catDir.join(format!("{}.png", name));
+    let relPath = skinLoader::resolvePartRelPath(params.category, name).ok_or_else(|| ApiError {
+        code: "invalid_name".into(),
+        message: format!("invalid partName: {}", name),
+    })?;
+    let dst = skinDir.join(relPath);
     if dst.exists() {
         return Err(ApiError {
             code: "part_exists".into(),
@@ -533,12 +549,16 @@ pub(super) fn copyPart(
     params: CopyPartParams,
 ) -> Result<CreatePartResult, ApiError> {
     validateSegment("skinName", &params.skinName)?;
-    validateSegment("sourcePartName", &params.sourcePartName)?;
-    let target = validateSegment("targetPartName", params.targetPartName.trim())?;
+    validatePartName(params.category, "sourcePartName", &params.sourcePartName)?;
+    let target = validatePartName(params.category, "targetPartName", params.targetPartName.trim())?;
     let catDirName = categoryDir(params.category);
     let skinDir = dataPaths::resolveSkinRoot(&params.skinRoot).join(&params.skinName);
     let catDir = skinDir.join(catDirName);
-    let dstPng = catDir.join(format!("{}.png", target));
+    let dstRel = skinLoader::resolvePartRelPath(params.category, target).ok_or_else(|| ApiError {
+        code: "invalid_name".into(),
+        message: format!("invalid targetPartName: {}", target),
+    })?;
+    let dstPng = skinDir.join(dstRel);
     if dstPng.exists() && !params.overwrite {
         return Err(ApiError {
             code: "part_exists".into(),
@@ -553,7 +573,7 @@ pub(super) fn copyPart(
         let pair = if let Some(s) = sessions.get(&srcPartId) {
             (s.state.clone(), s.activeLayerIndex)
         } else {
-            loadStateFromDisk(&skinDir, catDirName, &params.sourcePartName)?
+            loadStateFromDisk(&skinDir, params.category, &params.sourcePartName)?
         };
         sessions.remove(&dstPartId);
         pair
@@ -595,11 +615,17 @@ pub(super) fn deletePart(
     params: DeletePartParams,
 ) -> Result<(), ApiError> {
     validateSegment("skinName", &params.skinName)?;
-    validateSegment("partName", &params.partName)?;
+    validatePartName(params.category, "partName", &params.partName)?;
     let catDirName = categoryDir(params.category);
     let skinDir = dataPaths::resolveSkinRoot(&params.skinRoot).join(&params.skinName);
     let catDir = skinDir.join(catDirName);
-    let png = catDir.join(format!("{}.png", params.partName));
+    let pngRel = skinLoader::resolvePartRelPath(params.category, &params.partName).ok_or_else(
+        || ApiError {
+            code: "invalid_name".into(),
+            message: format!("invalid partName: {}", params.partName),
+        },
+    )?;
+    let png = skinDir.join(pngRel);
     if png.exists() {
         std::fs::remove_file(&png).map_err(|e| ApiError {
             code: "io_failed".into(),
@@ -625,13 +651,18 @@ pub(super) fn deletePart(
 
 fn loadStateFromDisk(
     skinDir: &Path,
-    catDirName: &str,
+    category: PartCategory,
     partName: &str,
 ) -> Result<(PartEditState, usize), ApiError> {
+    let catDirName = categoryDir(category);
     if let Some((state, idx)) = layerSidecar::loadIfPresent(skinDir, catDirName, partName) {
         return Ok((state, idx));
     }
-    let png = skinDir.join(catDirName).join(format!("{}.png", partName));
+    let rel = skinLoader::resolvePartRelPath(category, partName).ok_or_else(|| ApiError {
+        code: "invalid_name".into(),
+        message: format!("invalid partName: {}", partName),
+    })?;
+    let png = skinDir.join(rel);
     let decoded = skinLoader::decodePart(&png)?;
     Ok((
         PartEditState {
