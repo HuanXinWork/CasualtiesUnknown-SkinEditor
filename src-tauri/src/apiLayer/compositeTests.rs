@@ -378,3 +378,163 @@ fn applyBaseSizeFitPreservesAspectForTallEarsAndHdParts() {
     assert_eq!((w2, h2), (26, 24));
     assert_eq!(px2.len(), (26 * 24 * 4) as usize);
 }
+
+#[test]
+fn compositeResolvesDunePrefixedHandsAltAndHeadEyeVariants() {
+    let tmp = TempDir::new();
+    let skinDir = tmp.path().join("duneExp");
+    let bodyDir = skinDir.join("Body");
+    let headDir = skinDir.join("Head");
+    fs::create_dir_all(&bodyDir).unwrap();
+    fs::create_dir_all(&headDir).unwrap();
+
+    // 模拟 dune.zip：experiment* 前缀但使用 Hand/HandAlt、UpArmAlt、HeadMouth、EyesClosed、全小写 eyelockedin。
+    writeTinyPng(&bodyDir.join("experimentHand.png"), [255, 0, 0, 255]);
+    writeTinyPng(&bodyDir.join("experimentHandAlt.png"), [0, 255, 0, 255]);
+    writeTinyPng(&bodyDir.join("experimentUpArm.png"), [200, 200, 0, 255]);
+    writeTinyPng(&bodyDir.join("experimentUpArmAlt.png"), [0, 0, 255, 255]);
+    writeTinyPng(&headDir.join("experimentHeadBack.png"), [120, 120, 120, 255]);
+    writeTinyPng(&headDir.join("experimentHeadMouth.png"), [255, 200, 0, 255]);
+    writeTinyPng(&headDir.join("experimentEyesClosed.png"), [0, 255, 255, 255]);
+    writeTinyPng(&headDir.join("experimenteyelockedin.png"), [200, 0, 200, 255]);
+
+    let api = CoreApi::new();
+    let rootStr = tmp.path().to_string_lossy().into_owned();
+
+    // 1. 验证前景手命中 experimentHand（红）、背景手命中 experimentHandAlt（绿）、背景大臂命中 experimentUpArmAlt（蓝）。
+    let base = api
+        .getCompositeImage(CompositeParams {
+            skinRoot: rootStr.clone(),
+            skinName: "duneExp".into(),
+            orientation: Orientation::Front,
+            expressionIndex: 2,
+            headVariant: Some(HeadVariant::Mouth),
+            isRight: false,
+            timeSec: 0.0,
+        })
+        .expect("composite");
+    let pxAt = |x: i32, y: i32| -> [u8; 4] {
+        let i = ((y as u32 * base.width + x as u32) as usize) * 4;
+        [
+            base.pixels[i],
+            base.pixels[i + 1],
+            base.pixels[i + 2],
+            base.pixels[i + 3],
+        ]
+    };
+    assert_eq!(pxAt(50 + 12, 50 + 2), [255, 0, 0, 255], "HandF should fall back to experimentHand");
+    assert_eq!(pxAt(50 - 1, 50 + 2), [0, 255, 0, 255], "HandB should fall back to experimentHandAlt");
+    assert_eq!(pxAt(50 + 1, 50 - 11), [0, 0, 255, 255], "UpArm B should pick experimentUpArmAlt");
+    // 头部 (50+10, 50-19) 上方覆盖 EyesClosed（青色）；expression 0 不存在 EyeOpen 时应直接显露 HeadMouth（黄色）。
+    assert_eq!(pxAt(50 + 10, 50 - 19), [0, 255, 255, 255], "expression 2 should hit experimentEyesClosed");
+    let mouthOnly = api
+        .getCompositeImage(CompositeParams {
+            skinRoot: rootStr.clone(),
+            skinName: "duneExp".into(),
+            orientation: Orientation::Front,
+            expressionIndex: 0,
+            headVariant: Some(HeadVariant::Mouth),
+            isRight: false,
+            timeSec: 0.0,
+        })
+        .expect("mouth composite");
+    let mi = (((50 - 19) as u32 * mouthOnly.width + (50 + 10) as u32) as usize) * 4;
+    assert_eq!(
+        &mouthOnly.pixels[mi..mi + 4],
+        &[255, 200, 0, 255],
+        "HeadVariant::Mouth should hit experimentHeadMouth"
+    );
+
+    // 2. 验证 expression 7 命中全小写 experimenteyelockedin 且读取内存未保存修改（Windows 大小写无关下也不失步）。
+    let loadedEye = api
+        .loadPartImage(LoadPartParams {
+            skinRoot: rootStr.clone(),
+            skinName: "duneExp".into(),
+            category: PartCategory::Head,
+            partName: "experimenteyelockedin".into(),
+        })
+        .expect("load lowercase eye");
+    api.applyBrush(BrushParams {
+        partId: loadedEye.partId,
+        cx: 0,
+        cy: 0,
+        brushSize: 1,
+        color: [42, 99, 180, 255],
+    })
+    .expect("brush");
+
+    let lockedRes = api
+        .getCompositeImage(CompositeParams {
+            skinRoot: rootStr,
+            skinName: "duneExp".into(),
+            orientation: Orientation::Front,
+            expressionIndex: 7,
+            headVariant: Some(HeadVariant::Mouth),
+            isRight: false,
+            timeSec: 0.0,
+        })
+        .expect("locked composite");
+    let hi = (((50 - 19) as u32 * lockedRes.width + (50 + 10) as u32) as usize) * 4;
+    assert_eq!(
+        &lockedRes.pixels[hi..hi + 4],
+        &[42, 99, 180, 255],
+        "expression 7 must pick canonical experimenteyelockedin session pixels"
+    );
+}
+
+#[test]
+fn compositeResolvesMilkyRenamedAndNativeDisfigured3() {
+    let tmp = TempDir::new();
+    let skinDir = tmp.path().join("milkyExp");
+    let bodyDir = skinDir.join("Body");
+    let headDir = skinDir.join("Head");
+    fs::create_dir_all(&bodyDir).unwrap();
+    fs::create_dir_all(&headDir).unwrap();
+
+    // 模拟将 milky* 批量改前缀为 experiment*：experimenttorso、experimentheadbackmouthopen、experimentdisfigure2。
+    writeTinyPng(&bodyDir.join("experimenttorso.png"), [10, 200, 30, 255]);
+    writeTinyPng(&headDir.join("experimentheadbackmouthopen.png"), [220, 120, 40, 255]);
+    writeTinyPng(&headDir.join("experimentdisfigure2.png"), [180, 40, 210, 255]);
+
+    let api = CoreApi::new();
+    let rootStr = tmp.path().to_string_lossy().into_owned();
+
+    let mouthRes = api
+        .getCompositeImage(CompositeParams {
+            skinRoot: rootStr.clone(),
+            skinName: "milkyExp".into(),
+            orientation: Orientation::Front,
+            expressionIndex: 0,
+            headVariant: Some(HeadVariant::Mouth),
+            isRight: false,
+            timeSec: 0.0,
+        })
+        .expect("milky mouth composite");
+    let ti = (((50 - 10) as u32 * mouthRes.width + (50 + 6) as u32) as usize) * 4;
+    assert_eq!(&mouthRes.pixels[ti..ti + 4], &[10, 200, 30, 255], "UpTorso should hit experimenttorso");
+    let hi = (((50 - 19) as u32 * mouthRes.width + (50 + 10) as u32) as usize) * 4;
+    assert_eq!(
+        &mouthRes.pixels[hi..hi + 4],
+        &[220, 120, 40, 255],
+        "HeadVariant::Mouth should hit experimentheadbackmouthopen"
+    );
+
+    // 毁容 3 应平滑回退到 experimentdisfigure2（Milky 原版仅 2 阶毁容）。
+    let d3Res = api
+        .getCompositeImage(CompositeParams {
+            skinRoot: rootStr,
+            skinName: "milkyExp".into(),
+            orientation: Orientation::Front,
+            expressionIndex: 0,
+            headVariant: Some(HeadVariant::Disfigured3),
+            isRight: false,
+            timeSec: 0.0,
+        })
+        .expect("milky disfigured3 composite");
+    let di = (((50 - 19) as u32 * d3Res.width + (50 + 10) as u32) as usize) * 4;
+    assert_eq!(
+        &d3Res.pixels[di..di + 4],
+        &[180, 40, 210, 255],
+        "HeadVariant::Disfigured3 should fall back to experimentdisfigure2"
+    );
+}

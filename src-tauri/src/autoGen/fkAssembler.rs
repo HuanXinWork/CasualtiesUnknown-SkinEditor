@@ -563,7 +563,39 @@ fn resolveSpeciesAwarePartName(
     if charType != 0 {
         addSidedAndPlain(&mut candidates, &format!("experiment{}", lemma), lemma, side);
     }
+    if lemma == "UpTorso" {
+        addSidedAndPlain(&mut candidates, "experimenttorso", lemma, side);
+        if charType != 1 {
+            addSidedAndPlain(&mut candidates, "milkytorso", lemma, side);
+        }
+    } else if lemma == "DownArm" && charType != 1 {
+        addSidedAndPlain(&mut candidates, "mildownarm", lemma, side);
+    }
     addSidedAndPlain(&mut candidates, lemma, lemma, side);
+
+    if lemma == "HandF" {
+        candidates.push(format!("{}Hand", pref));
+        candidates.push("experimentHand".to_string());
+        candidates.push("duneHand".to_string());
+        candidates.push("Hand".to_string());
+    } else if lemma == "HandB" {
+        candidates.push(format!("{}HandAlt", pref));
+        candidates.push(format!("{}Hand", pref));
+        candidates.push("experimentHandAlt".to_string());
+        candidates.push("experimentHand".to_string());
+        candidates.push("duneHandAlt".to_string());
+        candidates.push("duneHand".to_string());
+        candidates.push("HandAlt".to_string());
+        candidates.push("Hand".to_string());
+    }
+
+    if lemma == "EyeClosed" {
+        candidates.push(format!("{}EyesClosed", pref));
+        candidates.push("experimentEyesClosed".to_string());
+    } else if lemma == "EyeHalfClosed" {
+        candidates.push(format!("{}EyesHalfClosed", pref));
+        candidates.push("experimentEyesHalfClosed".to_string());
+    }
 
     if lemma.starts_with("Eye") && lemma != "EyeOpen" {
         candidates.push(format!("{}EyeOpen", pref));
@@ -599,6 +631,9 @@ fn resolveSpeciesAwarePartName(
 fn addSidedAndPlain(list: &mut Vec<String>, baseName: &str, lemma: &str, side: char) {
     if matches!(lemma, "UpArm" | "DownArm" | "Thigh" | "Crus" | "Foot") && (side == 'F' || side == 'B') {
         list.push(format!("{}{}", baseName, side));
+    }
+    if side == 'B' && matches!(lemma, "UpArm" | "DownArm" | "Thigh") {
+        list.push(format!("{}Alt", baseName));
     }
     list.push(baseName.to_string());
 }

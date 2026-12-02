@@ -15,8 +15,8 @@ const HEAD_CANDIDATES: [&[&str]; 3] = [
 ];
 
 const BODY_CANDIDATES: [&[&str]; 3] = [
-    &["experimentUpTorso", "experimentDownTorso", "experimentThigh", "upTorso"],
-    &["milkyUpTorso", "milkyDownTorso", "experimentUpTorso", "upTorso"],
+    &["experimentUpTorso", "experimenttorso", "experimentDownTorso", "experimentThigh", "upTorso"],
+    &["milkytorso", "milkyUpTorso", "milkyDownTorso", "experimentUpTorso", "upTorso"],
     &["duneUpTorso", "duneDownTorso", "experimentUpTorso", "upTorso"],
 ];
 

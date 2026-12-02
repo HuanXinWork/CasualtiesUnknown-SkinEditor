@@ -41,7 +41,7 @@ pub fn categoryFor(partName: &str) -> Option<&'static str> {
 
 fn isStandardPart(category: &str, partName: &str) -> bool {
     standardParts(category)
-        .map(|list| list.contains(&partName))
+        .map(|list| list.iter().any(|s| s.eq_ignore_ascii_case(partName)))
         .unwrap_or(false)
 }
 
@@ -59,6 +59,66 @@ fn stripSideSuffix(name: &str) -> &str {
 
 pub(crate) fn stripSideSuffixForLookup(name: &str) -> &str {
     stripSideSuffix(name.strip_prefix("R_").unwrap_or(name))
+}
+
+/// 判断部件名是否为已知皮肤标准部件（兼容 `R_`、`F`/`B`、`Alt` 前后缀与 Dune 改前缀命名）。
+pub(crate) fn isRecognizedPart(category: &str, stem: &str) -> bool {
+    let noOrient = stem.strip_prefix("R_").unwrap_or(stem);
+    let noSide = stripSideSuffix(noOrient);
+    let noAlt = noOrient.strip_suffix("Alt").unwrap_or(noOrient);
+    let matchesStd = standardParts(category)
+        .map(|list| {
+            list.iter().any(|s| {
+                s.eq_ignore_ascii_case(stem)
+                    || s.eq_ignore_ascii_case(noOrient)
+                    || s.eq_ignore_ascii_case(noSide)
+                    || s.eq_ignore_ascii_case(noAlt)
+            })
+        })
+        .unwrap_or(false);
+    if matchesStd {
+        return true;
+    }
+    const EXTRA_BODY: &[&str] = &["experimentHand", "experimentHandAlt", "experimenttorso"];
+    const EXTRA_HEAD: &[&str] = &[
+        "experimentHeadMouth",
+        "experimentHeadMouthHalf",
+        "experimentheadbackmouthopen",
+        "experimentheadbackmouthhalfopen",
+        "experimentDisfigured",
+        "experimentDisfiguredHealed",
+        "experimentdisfigure1",
+        "experimentdisfigure1healed",
+        "experimentdisfigure2",
+        "experimentdisfigure2healed",
+        "experimentEyes",
+        "experimentEyesClosed",
+        "experimentEyesHalfClosed",
+    ];
+    let extras: &[&str] = match category {
+        "Body" => EXTRA_BODY,
+        "Head" => EXTRA_HEAD,
+        _ => &[],
+    };
+    extras
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(noOrient) || s.eq_ignore_ascii_case(noSide))
+}
+
+/// 判断 `<skinDir>/baseSizes.json` 是否为缺少 `"entries"` 外壳的旧版扁平 JSON（SkinSync 会忽略该格式）。
+pub fn isLegacyFlat(skinDir: &Path) -> bool {
+    let path = skinDir.join(BASE_SIZES_FILE);
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return false;
+    };
+    let Some(obj) = value.as_object() else {
+        return false;
+    };
+    let hasEntriesObj = obj.get("entries").and_then(|v| v.as_object()).is_some();
+    !hasEntriesObj && !obj.is_empty()
 }
 
 pub struct BaseSizes {

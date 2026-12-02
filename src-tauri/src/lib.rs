@@ -107,12 +107,12 @@ fn backfillBaseSizes(skinRoot: &std::path::Path) {
     };
     for entry in entries.flatten() {
         let dir = entry.path();
-        if !dir.is_dir() || dir.join(baseSizes::BASE_SIZES_FILE).exists() {
+        if !dir.is_dir() {
             continue;
         }
         if let Err(e) = skinLoader::writeBaseSizesForSkin(&dir) {
             eprintln!(
-                "[init] 生成 {}/baseSizes.json 失败: {}",
+                "[init] 校准 {}/baseSizes.json 失败: {}",
                 dir.display(),
                 e.message
             );

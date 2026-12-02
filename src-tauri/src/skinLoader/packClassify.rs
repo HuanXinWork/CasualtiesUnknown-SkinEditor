@@ -48,7 +48,7 @@ const HEAD_HINTS: &[&str] = &[
     "hair",
     "ear",
     "horn",
-    "disfigured",
+    "disfigure",
 ];
 
 pub(super) fn classifyEntry(name: &str) -> EntryKind {
@@ -315,6 +315,18 @@ mod tests {
         assert_eq!(
             acceptPath("Body/thoraxMiddle.png"),
             Some(PathBuf::from("WoundView").join("thoraxMiddle.png"))
+        );
+    }
+
+    #[test]
+    fn classifiesMilkyDisfigureVariantsIntoHead() {
+        assert_eq!(
+            acceptPath("flatSkin/Body/experimentdisfigure1.png"),
+            Some(PathBuf::from("Head").join("experimentdisfigure1.png"))
+        );
+        assert_eq!(
+            acceptPath("flatSkin/milkyDisfigure2Healed.png"),
+            Some(PathBuf::from("Head").join("milkyDisfigure2Healed.png"))
         );
     }
 

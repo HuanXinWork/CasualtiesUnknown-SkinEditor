@@ -309,14 +309,80 @@ pub fn importSkinPack(
     Ok(ImportResult { imported, skipped })
 }
 
-/// 扫描皮肤目录生成缺失的 `<skin>/baseSizes.json`；若已有文件且为旧版扁平格式则原地升级为标准 `{ "entries": ... }`，已有标准格式则不覆盖。
+/// 扫描皮肤目录补建缺失的 `<skin>/baseSizes.json`，并校验已有文件是否与实图严重失配。
+/// - 缺少文件时按实图尺寸生成标准 `{ "entries": ... }`；
+/// - 若已有文件（无论旧版扁平还是标准外壳）超半数实图满足 `bw > w`
+///   （典型为误拷贝其它皮肤的过期 `baseSizes.json`；兼容 Milky `milkytorso` 16px 略宽于 `exp` 导致个别项 `w > bw` 的情况），
+///   则按实图重建，避免预览与游戏内异常放大错位；
+/// - 旧版扁平文件（SkinSync 原版会忽略）升级时同步将 `bw > w` 的异常项钳回实图尺寸，不触碰合法 `w >= bw` 的高清项。
 pub fn writeBaseSizesForSkin(skinRoot: &Path) -> Result<(), ApiError> {
     let target = skinRoot.join(crate::baseSizes::BASE_SIZES_FILE);
-    if target.exists() {
-        let _ = crate::baseSizes::upgradeLegacyIfNeeded(skinRoot)?;
+    let (allDims, recognizedDims) = scanSkinPartDimensions(skinRoot);
+    if !target.exists() {
+        return crate::baseSizes::write(skinRoot, &recognizedDims);
+    }
+
+    let isLegacy = crate::baseSizes::isLegacyFlat(skinRoot);
+    let existing = crate::baseSizes::load(skinRoot);
+    if existing.isEmpty() {
         return Ok(());
     }
-    let mut map: std::collections::HashMap<String, (u32, u32)> = std::collections::HashMap::new();
+
+    let actualLower: std::collections::HashMap<String, (u32, u32)> = allDims
+        .iter()
+        .map(|(k, v)| (k.to_ascii_lowercase(), *v))
+        .collect();
+    let mut matched = 0usize;
+    let mut oversizedCount = 0usize;
+    for (key, &(bw, _bh)) in existing.entries() {
+        let actual = allDims
+            .get(key)
+            .or_else(|| actualLower.get(&key.to_ascii_lowercase()));
+        if let Some(&(aw, _ah)) = actual {
+            matched += 1;
+            if bw > aw {
+                oversizedCount += 1;
+            }
+        }
+    }
+
+    // 超半数实图基准宽大于实图宽，说明 baseSizes.json 来自其它皮肤，按实图重建。
+    if matched >= 2 && oversizedCount * 2 > matched {
+        if recognizedDims.is_empty() {
+            let _ = fs::remove_file(&target);
+            return Ok(());
+        }
+        return crate::baseSizes::write(skinRoot, &recognizedDims);
+    }
+
+    if isLegacy {
+        if matched > 0 && oversizedCount > 0 {
+            let mut sanitized = existing.entries().clone();
+            for (key, val) in sanitized.iter_mut() {
+                let actual = allDims
+                    .get(key)
+                    .or_else(|| actualLower.get(&key.to_ascii_lowercase()));
+                if let Some(&(aw, ah)) = actual {
+                    if val.0 > aw {
+                        *val = (aw, ah);
+                    }
+                }
+            }
+            return crate::baseSizes::write(skinRoot, &sanitized);
+        }
+        let _ = crate::baseSizes::upgradeLegacyIfNeeded(skinRoot)?;
+    }
+    Ok(())
+}
+
+fn scanSkinPartDimensions(
+    skinRoot: &Path,
+) -> (
+    std::collections::HashMap<String, (u32, u32)>,
+    std::collections::HashMap<String, (u32, u32)>,
+) {
+    let mut allDims = std::collections::HashMap::new();
+    let mut recognizedDims = std::collections::HashMap::new();
     for cat in ["Body", "Head", "Wings", "Accessories"] {
         let dir = skinRoot.join(cat);
         let Ok(entries) = fs::read_dir(&dir) else {
@@ -334,24 +400,17 @@ pub fn writeBaseSizesForSkin(skinRoot: &Path) -> Result<(), ApiError> {
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-            let baseStem = crate::baseSizes::stripSideSuffixForLookup(stem);
-            let noOrient = stem.strip_prefix("R_").unwrap_or(stem);
-            let isStandard = crate::baseSizes::standardParts(cat)
-                .map(|list| {
-                    list.iter()
-                        .any(|s| *s == stem || *s == noOrient || *s == baseStem)
-                })
-                .unwrap_or(false);
-            if !isStandard {
-                continue;
-            }
             let Some((w, h)) = readPngDimensions(&path) else {
                 continue;
             };
-            map.insert(crate::baseSizes::keyFor(cat, stem), (w, h));
+            let key = crate::baseSizes::keyFor(cat, stem);
+            allDims.insert(key.clone(), (w, h));
+            if crate::baseSizes::isRecognizedPart(cat, stem) {
+                recognizedDims.insert(key, (w, h));
+            }
         }
     }
-    crate::baseSizes::write(skinRoot, &map)
+    (allDims, recognizedDims)
 }
 
 fn zipErr(e: zip::result::ZipError) -> ApiError {
@@ -387,7 +446,24 @@ mod skinPackTests {
     }
 
     fn writePng(path: &Path) {
-        image::RgbaImage::from_pixel(1, 1, image::Rgba([1, 2, 3, 255])).save(path).expect("write png");
+        writePngSized(path, 1, 1);
+    }
+
+    fn writePngSized(path: &Path, w: u32, h: u32) {
+        if let Some(p) = path.parent() {
+            fs::create_dir_all(p).expect("mkdir png parent");
+        }
+        image::RgbaImage::from_pixel(w, h, image::Rgba([1, 2, 3, 255]))
+            .save(path)
+            .expect("write png");
+    }
+
+    fn encodePngBytes(w: u32, h: u32) -> Vec<u8> {
+        let mut out = Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(w, h, image::Rgba([10, 20, 30, 255]))
+            .write_to(&mut out, image::ImageFormat::Png)
+            .expect("encode png");
+        out.into_inner()
     }
 
     fn buildZip(zipPath: &Path, entries: &[(&str, &[u8])]) {
@@ -575,5 +651,93 @@ mod skinPackTests {
         buildZip(&evilZip, &[("../evil.png", b"x")]);
         let err = importSkinPack(&evilZip, &out, true).expect_err("must reject");
         assert_eq!(err.code, "unsafe_path");
+    }
+
+    #[test]
+    fn importRebuildsStaleOversizedBaseSizesAndPreservesHdSkins() {
+        let tmp = TempDir::new("staleBaseSizes");
+
+        // 1. 复现 dune.zip：旧版扁平 baseSizes.json 中绝大多数部位基准宽大于实图宽，且无高清部件。
+        let duneZip = tmp.path().join("dune.zip");
+        let headPng = encodePngBytes(20, 26);
+        let eyePng = encodePngBytes(20, 26);
+        let tailPng = encodePngBytes(58, 32);
+        let torsoPng = encodePngBytes(8, 12);
+        let handPng = encodePngBytes(6, 6);
+        let staleLegacy = br#"{
+            "Body/experimentTail": [80, 24],
+            "Body/experimentUpTorso": [14, 12],
+            "Head/experimentEyeOpen": [26, 12],
+            "Head/experimentHeadBack": [40, 24]
+        }"#;
+        buildZip(
+            &duneZip,
+            &[
+                ("dune/baseSizes.json", staleLegacy),
+                ("dune/Body/experimentTail.png", &tailPng),
+                ("dune/Body/experimentUpTorso.png", &torsoPng),
+                ("dune/Body/experimentHand.png", &handPng),
+                ("dune/Body/experimentHandAlt.png", &handPng),
+                ("dune/Head/experimentHeadBack.png", &headPng),
+                ("dune/Head/experimentEyeOpen.png", &eyePng),
+            ],
+        );
+        let duneOut = tmp.path().join("dune");
+        importSkinPack(&duneZip, &duneOut, true).expect("import dune");
+        let healed = crate::baseSizes::load(&duneOut);
+        assert_eq!(healed.get("Head/experimentHeadBack"), Some((20, 26)));
+        assert_eq!(healed.get("Head/experimentEyeOpen"), Some((20, 26)));
+        assert_eq!(healed.get("Body/experimentTail"), Some((58, 32)));
+        assert_eq!(healed.get("Body/experimentUpTorso"), Some((8, 12)));
+        assert_eq!(healed.get("Body/experimentHand"), Some((6, 6)));
+        assert_eq!(healed.get("Body/experimentHandAlt"), Some((6, 6)));
+        assert!(!crate::baseSizes::isLegacyFlat(&duneOut));
+
+        // 2. 已被旧版本升级为标准 entries 外壳的过期 baseSizes.json，再次校准也能自愈。
+        let staleEntries = br#"{
+            "entries": {
+                "Body/experimentTail": [80, 24],
+                "Body/experimentUpTorso": [14, 12],
+                "Head/experimentEyeOpen": [26, 12],
+                "Head/experimentHeadBack": [40, 24]
+            }
+        }"#;
+        fs::write(duneOut.join("baseSizes.json"), staleEntries).unwrap();
+        writeBaseSizesForSkin(&duneOut).expect("heal entries");
+        let healedAgain = crate::baseSizes::load(&duneOut);
+        assert_eq!(healedAgain.get("Head/experimentHeadBack"), Some((20, 26)));
+        assert_eq!(healedAgain.get("Body/experimentTail"), Some((58, 32)));
+
+        // 3. 模拟 Milky（上躯干 16x10 比 exp/过期表 14x12 更宽，但头眼尾等超半数部位实图更小）：仍应触发自愈。
+        let milkyDir = tmp.path().join("milky");
+        writePngSized(&milkyDir.join("Body/experimentUpTorso.png"), 16, 10);
+        writePngSized(&milkyDir.join("Body/experimentTail.png"), 48, 20);
+        writePngSized(&milkyDir.join("Head/experimentHeadBack.png"), 14, 14);
+        writePngSized(&milkyDir.join("Head/experimentEyeOpen.png"), 14, 14);
+        fs::write(
+            milkyDir.join("baseSizes.json"),
+            r#"{"entries":{"Body/experimentUpTorso":[14,12],"Body/experimentTail":[80,24],"Head/experimentHeadBack":[40,24],"Head/experimentEyeOpen":[26,12]}}"#,
+        )
+        .unwrap();
+        writeBaseSizesForSkin(&milkyDir).expect("heal milky");
+        let milkyBase = crate::baseSizes::load(&milkyDir);
+        assert_eq!(milkyBase.get("Body/experimentUpTorso"), Some((16, 10)));
+        assert_eq!(milkyBase.get("Head/experimentHeadBack"), Some((14, 14)));
+        assert_eq!(milkyBase.get("Head/experimentEyeOpen"), Some((14, 14)));
+        assert_eq!(milkyBase.get("Body/experimentTail"), Some((48, 20)));
+
+        // 4. 合法 2x 高清皮肤（w > bw）必须原样保留 baseSizes.json，不得改写为 2x 实图尺寸。
+        let hdDir = tmp.path().join("hd");
+        writePngSized(&hdDir.join("Head/experimentHeadBack.png"), 52, 24);
+        writePngSized(&hdDir.join("Body/experimentUpTorso.png"), 20, 24);
+        fs::write(
+            hdDir.join("baseSizes.json"),
+            r#"{"entries":{"Body/experimentUpTorso":[10,12],"Head/experimentHeadBack":[26,12]}}"#,
+        )
+        .unwrap();
+        writeBaseSizesForSkin(&hdDir).expect("keep hd");
+        let hdBase = crate::baseSizes::load(&hdDir);
+        assert_eq!(hdBase.get("Head/experimentHeadBack"), Some((26, 12)));
+        assert_eq!(hdBase.get("Body/experimentUpTorso"), Some((10, 12)));
     }
 }

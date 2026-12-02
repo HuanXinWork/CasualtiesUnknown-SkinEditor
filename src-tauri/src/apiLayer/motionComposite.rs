@@ -11,7 +11,7 @@ use crate::imageOps;
 use crate::skinLoader::PartCategory;
 
 use super::composite::{
-    applyBaseSizeFit, pickPartPixels, resolveActualPartName, sidedCandidateName, AccDrawSpec,
+    applyBaseSizeFit, pickPartPixels, resolveActualPartName, sidedCandidateNames, AccDrawSpec,
     COMPOSITE_H, COMPOSITE_W,
 };
 use super::types::{
@@ -197,7 +197,7 @@ pub(super) fn renderMotionComposite(
                 &params.skinName,
                 PartCategory::Accessories,
                 spec.sprite,
-                None,
+                &[],
                 frame.isRight,
             ) else {
                 continue;
@@ -275,14 +275,16 @@ pub(super) fn renderMotionComposite(
             sessions,
             &params.skinName,
         );
-        let sidedName = sideHint.and_then(|c| sidedCandidateName(&actualBase, c));
+        let sidedNames = sideHint
+            .map(|c| sidedCandidateNames(&actualBase, c))
+            .unwrap_or_default();
         let Some((pickedName, rawW, rawH, rawPixels)) = pickPartPixels(
             sessions,
             &skinDir,
             &params.skinName,
             entry.category,
             &actualBase,
-            sidedName.as_deref(),
+            &sidedNames,
             frame.isRight,
         ) else {
             continue;
