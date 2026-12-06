@@ -8,9 +8,10 @@ import {
   type WoundCompositeResponse, type WoundCompositeTool,
 } from "../apiClient";
 import {
-  bumpPartListVersion, bumpWoundViewVersion, normalizeSoftBrushHardness,
+  bumpPartListVersion, bumpWoundViewVersion, getWoundSymmetrySpec, normalizeSoftBrushHardness,
   registerPaintSurface, sessionStore,
 } from "../stateStore";
+import { createCompositeSymmetryController } from "./compositeSymmetry";
 import { cursorForTool } from "../editorCanvas/canvasHelpers";
 import { subscribeLang, t } from "../i18n";
 import { showToast } from "../toast";
@@ -28,7 +29,10 @@ const TEMPLATE_HTML =
   `<div style="flex:none;display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:5px 8px;border-bottom:1px solid rgba(var(--border-rgb),var(--border-opacity));font-size:12px;">` +
   `<div style="display:inline-flex;align-items:center;gap:3px;">${CHANNELS.map((c) => `<button type="button" class="btn" data-channel="${c}" style="padding:3px 7px;font-size:11px;"></button>`).join("")}</div>` +
   `<span class="toolbar-sep"></span>` +
-  `<label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;user-select:none;"><input type="checkbox" data-role="mirror"><span data-role="mirror-txt"></span></label>` +
+  `<label data-role="mirror-wrap" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;user-select:none;"><input type="checkbox" data-role="mirror"><span data-role="mirror-txt"></span></label>` +
+  `<span class="toolbar-sep"></span>` +
+  `<span data-role="sym-host" style="display:inline-flex;align-items:center;"></span>` +
+  `<span class="toolbar-sep"></span>` +
   `<label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;user-select:none;"><input type="checkbox" data-role="boxes"><span data-role="boxes-txt"></span></label>` +
   `<span class="toolbar-sep"></span>` +
   `<button type="button" class="btn" data-role="gen-out" style="padding:3px 8px;font-size:11px;"></button>` +
@@ -70,7 +74,9 @@ export function mountWoundCompositeCanvas(container: HTMLElement, skinRoot: stri
     btn.addEventListener("click", () => setWoundUiState({ channel: ch }));
     return [ch, btn] as const;
   }));
+  const mirrorWrap = q<HTMLLabelElement>("mirror-wrap");
   const mirrorCb = q<HTMLInputElement>("mirror"), mirrorTxt = q<HTMLSpanElement>("mirror-txt");
+  const symHost = q<HTMLSpanElement>("sym-host");
   const boxesCb = q<HTMLInputElement>("boxes"), boxesTxt = q<HTMLSpanElement>("boxes-txt");
   const genOutBtn = q<HTMLButtonElement>("gen-out"), fitBtn = q<HTMLButtonElement>("fit");
   const stageEl = q<HTMLDivElement>("stage"), displayCanvas = q<HTMLCanvasElement>("display");
@@ -87,7 +93,7 @@ export function mountWoundCompositeCanvas(container: HTMLElement, skinRoot: stri
   let hasAutoFit = false, wasActive = false, spaceDown = false, altDown = false, isPanning = false;
   let panStartX = 0, panStartY = 0, panOrigX = 0, panOrigY = 0;
   let hoverPos: { x: number; y: number } | null = null, hoverHit: WoundHitInfo | null = null;
-  let isPainting = false, paintInFlight = false;
+  let isPainting = false, inFlightPaints = 0;
   let paintingTool: WoundCompositeTool = "brush";
   let pendingPoints: WoundCompositePoint[] = [];
   let lastQueuedPt: WoundCompositePoint | null = null, lastSentPt: WoundCompositePoint | null = null;
@@ -130,11 +136,26 @@ export function mountWoundCompositeCanvas(container: HTMLElement, skinRoot: stri
     scheduleDraw(); updateStatusBar();
   }
 
+  const symCtrl = createCompositeSymmetryController({
+    toolbarHost: symHost,
+    displayCanvas,
+    getLayout: () => {
+      const s = getWoundState();
+      const o = layoutOrigin();
+      return { ...o, zoom, width: s.canvasWidth || 264, height: s.canvasHeight || 248 };
+    },
+    isLoaded: () => getWoundState().loaded,
+    isBusy: () => isPainting || isPanning || spaceDown,
+    onUpdateCursor: () => updateCursor(),
+    onScheduleDraw: () => scheduleDraw(),
+  });
+
   function updateCursor(): void {
     const tool = sessionStore.getState().activeTool as string;
     const eyedrop = altDown || tool === "eyedropper";
     stageEl.classList.toggle("canvas-eyedrop", eyedrop);
-    displayCanvas.style.cursor = eyedrop ? "" : isPanning ? "grabbing" : spaceDown ? "grab" : cursorForTool(tool, false);
+    const symCursor = eyedrop || isPanning || spaceDown ? null : symCtrl.getCursorOverride();
+    displayCanvas.style.cursor = eyedrop ? "" : isPanning ? "grabbing" : spaceDown ? "grab" : symCursor ?? cursorForTool(tool, false);
   }
 
   function updateStatusBar(): void {
@@ -177,17 +198,19 @@ export function mountWoundCompositeCanvas(container: HTMLElement, skinRoot: stri
     }
 
     const activeTool = sessionStore.getState().activeTool as string;
-    if (hoverPos && !isPanning && !altDown && activeTool !== "pan" && activeTool !== "eyedropper" && activeTool !== "fill") {
-      const size = Math.max(1, Math.min(32, Math.round(sessionStore.getState().brushSize)));
+    const size = Math.max(1, Math.min(32, Math.round(sessionStore.getState().brushSize)));
+    const canGhost = Boolean(hoverPos && !isPanning && !altDown && activeTool !== "pan" && activeTool !== "eyedropper");
+    if (canGhost && activeTool !== "fill" && !symCtrl.getCursorOverride()) {
       c.save(); c.strokeStyle = "rgba(37, 99, 235, 0.8)"; c.lineWidth = Math.max(1, dpr);
       if (activeTool === "softBrush") {
-        c.beginPath(); c.arc((ox + (hoverPos.x + 0.5) * zoom) * dpr, (oy + (hoverPos.y + 0.5) * zoom) * dpr, size * 0.5 * zoom * dpr, 0, Math.PI * 2); c.stroke();
+        c.beginPath(); c.arc((ox + (hoverPos!.x + 0.5) * zoom) * dpr, (oy + (hoverPos!.y + 0.5) * zoom) * dpr, size * 0.5 * zoom * dpr, 0, Math.PI * 2); c.stroke();
       } else {
         const half = Math.floor(size / 2);
-        c.strokeRect((ox + (hoverPos.x - half) * zoom) * dpr + 0.5, (oy + (hoverPos.y - half) * zoom) * dpr + 0.5, size * zoom * dpr, size * zoom * dpr);
+        c.strokeRect((ox + (hoverPos!.x - half) * zoom) * dpr + 0.5, (oy + (hoverPos!.y - half) * zoom) * dpr + 0.5, size * zoom * dpr, size * zoom * dpr);
       }
       c.restore();
     }
+    symCtrl.drawOverlay(c, ox, oy, zoom, dpr, hoverPos, activeTool, size, canGhost);
   }
 
   function drawNow(): void {
@@ -237,6 +260,7 @@ export function mountWoundCompositeCanvas(container: HTMLElement, skinRoot: stri
       radius: tool === "fill" ? 1 : Math.max(1, Math.min(32, Math.round(sess.brushSize))),
       hardness: tool === "softBrush" ? normalizeSoftBrushHardness(sess.softBrushHardness) : null,
       lockedPart: s.lockedPart, mirror: s.mirror,
+      symmetry: getWoundSymmetrySpec(s.canvasWidth || 264, s.canvasHeight || 248),
     };
     void enqueue(async () => {
       try { applyResponse(await woundCompositePaint(params)); }
@@ -245,19 +269,23 @@ export function mountWoundCompositeCanvas(container: HTMLElement, skinRoot: stri
     });
   }
 
-  function flushPaintPoints(): void {
-    if (paintInFlight || pendingPoints.length === 0) return;
+  function flushPaintPoints(forceTail = false): void {
+    if ((!forceTail && inFlightPaints > 0) || pendingPoints.length === 0) return;
     const batch = lastSentPt ? [lastSentPt, ...pendingPoints] : [...pendingPoints];
     lastSentPt = pendingPoints[pendingPoints.length - 1];
     pendingPoints = [];
-    paintInFlight = true;
-    sendPaint(paintingTool, batch, () => { paintInFlight = false; if (pendingPoints.length > 0) flushPaintPoints(); });
+    inFlightPaints++;
+    sendPaint(paintingTool, batch, () => {
+      inFlightPaints = Math.max(0, inFlightPaints - 1);
+      if (pendingPoints.length > 0) flushPaintPoints();
+    });
   }
 
   function finishStroke(): void {
     if (!isPainting) return;
     isPainting = false;
-    flushPaintPoints();
+    // 强制将尾批点（衔接 lastSentPt）在 endStroke 之前同步排入 FIFO 串行队列，避免断线与撤销拆步。
+    flushPaintPoints(true);
     const { skinName, species } = getWoundState();
     lastQueuedPt = null; lastSentPt = null;
     if (!skinName) return;
@@ -268,6 +296,7 @@ export function mountWoundCompositeCanvas(container: HTMLElement, skinRoot: stri
   }
 
   displayCanvas.addEventListener("mousedown", (e) => {
+    if (symCtrl.isDragging()) { e.preventDefault(); return; }
     const s = getWoundState();
     if (!s.loaded || !s.skinName) return;
     const tool = sessionStore.getState().activeTool as string;
@@ -276,6 +305,7 @@ export function mountWoundCompositeCanvas(container: HTMLElement, skinRoot: stri
       updateCursor(); return;
     }
     if (e.button !== 0) return;
+    if (symCtrl.handleMouseDown(e)) return;
     e.preventDefault();
     const pt = clientToLogical(e.clientX, e.clientY);
     if (e.altKey || tool === "eyedropper") { pickColorAt(pt.x, pt.y); return; }
@@ -295,9 +325,10 @@ export function mountWoundCompositeCanvas(container: HTMLElement, skinRoot: stri
   displayCanvas.addEventListener("mousemove", (e) => {
     hoverPos = clientToLogical(e.clientX, e.clientY);
     hoverHit = hitTestWoundComposite(getWoundState(), hoverPos.x, hoverPos.y);
+    symCtrl.handleMouseMove(e);
     updateStatusBar(); scheduleDraw();
   });
-  displayCanvas.addEventListener("mouseleave", () => { hoverPos = null; hoverHit = null; updateStatusBar(); scheduleDraw(); });
+  displayCanvas.addEventListener("mouseleave", () => { hoverPos = null; hoverHit = null; symCtrl.handleMouseLeave(); updateStatusBar(); scheduleDraw(); });
   displayCanvas.addEventListener("wheel", (e) => {
     e.preventDefault();
     const rect = displayCanvas.getBoundingClientRect();
@@ -354,7 +385,9 @@ export function mountWoundCompositeCanvas(container: HTMLElement, skinRoot: stri
       btn.textContent = t(`woundView.channel.${ch}`);
       btn.classList.toggle("btn-primary", s.channel === ch);
     }
-    mirrorTxt.textContent = t("woundView.mirrorToggle"); boxesTxt.textContent = t("woundView.boxesToggle");
+    mirrorTxt.textContent = t("woundView.mirrorToggle"); mirrorWrap.title = t("woundView.mirrorToggleTip");
+    boxesTxt.textContent = t("woundView.boxesToggle");
+    symCtrl.refresh();
     genOutBtn.textContent = t("woundView.genOutlineBtn"); fitBtn.textContent = t("woundView.fitBtn");
     mirrorCb.checked = s.mirror; boxesCb.checked = s.showBoxes;
     genOutBtn.disabled = !s.loaded || !s.skinName; fitBtn.disabled = !s.loaded;
@@ -432,7 +465,7 @@ export function mountWoundCompositeCanvas(container: HTMLElement, skinRoot: stri
 
   return () => {
     if (rafId) window.cancelAnimationFrame(rafId);
-    ro.disconnect(); unregisterSurface(); unsubWound(); unsubSession(); unsubLang();
+    ro.disconnect(); symCtrl.destroy(); unregisterSurface(); unsubWound(); unsubSession(); unsubLang();
     window.removeEventListener("mousemove", onWinMove); window.removeEventListener("mouseup", onWinUp);
     window.removeEventListener("keydown", onKeyDown); window.removeEventListener("keyup", onKeyUp); window.removeEventListener("blur", onBlur);
     root.remove();

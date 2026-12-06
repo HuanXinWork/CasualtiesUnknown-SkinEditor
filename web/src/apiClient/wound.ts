@@ -1,6 +1,7 @@
 // 医疗面板配置（`WoundView/woundview.json`）与全身直绘合成画布 API 客户端。
 
 import { callApi } from "./index";
+import type { SymmetrySpec } from "../shared/symmetry";
 
 export interface WoundLocaleEntry {
   speciesLabel?: string;
@@ -90,6 +91,7 @@ export interface WoundCompositePaintParams {
   hardness?: number | null;
   lockedPart?: string | null;
   mirror: boolean;
+  symmetry?: SymmetrySpec;
 }
 
 export interface WoundCompositeOkResult {

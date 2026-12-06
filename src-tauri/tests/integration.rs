@@ -121,6 +121,7 @@ fn integrationEditSaveReloadCycle() {
         cy: 0,
         brushSize: 1,
         color: [11, 22, 33, 255],
+        symmetry: None,
     })
     .expect("applyBrush");
 
@@ -212,6 +213,7 @@ fn integrationHttpStatusForKnownErrors() {
             cy: 0,
             brushSize: 1,
             color: [0, 0, 0, 0],
+            symmetry: None,
         })
         .expect_err("expect not_loaded");
     assert_eq!(err.code, "not_loaded");
@@ -345,6 +347,7 @@ fn integrationPerformanceBrushToCompositeWithin100Ms() {
         cy: 0,
         brushSize: 1,
         color: [200, 100, 50, 255],
+        symmetry: None,
     })
     .expect("brush");
     api.getCompositeImage(CompositeParams {

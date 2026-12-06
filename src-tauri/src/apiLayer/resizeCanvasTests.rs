@@ -102,6 +102,7 @@ fn resizeCanvasExpandsAndUndoesAcrossLayersZonesAndStrokesWithoutTouchingDiskPng
         cy: 1,
         brushSize: 1,
         color: [250, 0, 0, 255],
+        symmetry: None,
     })
     .unwrap();
 

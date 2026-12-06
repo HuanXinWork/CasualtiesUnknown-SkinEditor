@@ -465,6 +465,7 @@ export interface Translations {
     action_tool_pan: string;
     action_brush_larger: string;
     action_brush_smaller: string;
+    action_symmetry_cycle: string;
     action_layer_mergeDown: string;
     action_panel_history: string;
     action_panel_settings: string;
@@ -483,6 +484,7 @@ export interface Translations {
     limbStripTitle: string;
     dirtyLabel: string;
     mirrorToggle: string;
+    mirrorToggleTip: string;
     boxesToggle: string;
     genOutlineBtn: string;
     genOutlineDone: string;
@@ -685,5 +687,21 @@ export interface Translations {
     unsavedCancel: string;
     unsavedDiscardContinue: string;
     unsavedSaveContinue: string;
+  };
+  symmetry: {
+    label: string;
+    short: string;
+    off: string;
+    tooltip: string;
+    cycleTip: string;
+    offTip: string;
+    xTip: string;
+    yTip: string;
+    xyTip: string;
+    lockTip: string;
+    unlockTip: string;
+    resetTip: string;
+    centerShort: string;
+    dragHint: string;
   };
 }

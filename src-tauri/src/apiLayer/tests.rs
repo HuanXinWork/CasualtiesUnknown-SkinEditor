@@ -80,6 +80,7 @@ fn loadAndBrushApplies() {
         cy: 0,
         brushSize: 1,
         color: [10, 20, 30, 255],
+        symmetry: None,
     })
     .expect("brush");
 
@@ -106,6 +107,7 @@ fn applyBrushWithoutLoadReturnsError() {
             cy: 0,
             brushSize: 1,
             color: [0, 0, 0, 0],
+            symmetry: None,
         })
         .expect_err("should fail");
     assert_eq!(err.code, "not_loaded");
@@ -125,6 +127,7 @@ fn discardPartDropsDirtySession() {
         cy: 0,
         brushSize: 1,
         color: [200, 0, 0, 255],
+        symmetry: None,
     })
     .expect("brush");
     api.discardPart(PartIdParams {
@@ -229,6 +232,7 @@ fn savePartWritesFlatPngWithoutPollutingExternalParentDir() {
         cy: 0,
         brushSize: 1,
         color: [11, 22, 33, 255],
+        symmetry: None,
     })
     .expect("brush");
 
@@ -318,6 +322,7 @@ fn copyPartCreatesPngSidecarAndPreservesBaseSize() {
         cy: 0,
         brushSize: 1,
         color: [9, 8, 7, 255],
+        symmetry: None,
     })
     .expect("brush");
 
@@ -486,6 +491,7 @@ fn setActiveLayerAffectsBrushTarget() {
         cy: 0,
         brushSize: 1,
         color: [9, 8, 7, 255],
+        symmetry: None,
     })
     .expect("brush");
     let sessions = api.sessions.lock().unwrap();
@@ -553,6 +559,7 @@ fn savePartLastWriteWins() {
             cy: 0,
             brushSize: 1,
             color,
+            symmetry: None,
         })
         .expect("brush");
         api.savePart(SavePartParams {

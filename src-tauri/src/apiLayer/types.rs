@@ -9,6 +9,7 @@ use crate::assemblyTable::{
 use crate::blood;
 use crate::historyManager::PixelDiff;
 use crate::imageOps;
+pub use crate::imageOps::{SymmetryMode, SymmetrySpec};
 use crate::skinLoader::{ImportResult, PartCategory, Stage};
 use crate::windowManager::{ThemeConfig, WorkspaceLayout, WorkspaceSource};
 use crate::zones;
@@ -53,6 +54,8 @@ pub struct BrushParams {
     pub cy: i32,
     pub brushSize: u8,
     pub color: [u8; 4],
+    #[serde(default)]
+    pub symmetry: Option<SymmetrySpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,6 +64,8 @@ pub struct EraserParams {
     pub cx: i32,
     pub cy: i32,
     pub brushSize: u8,
+    #[serde(default)]
+    pub symmetry: Option<SymmetrySpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,6 +76,8 @@ pub struct SoftBrushParams {
     pub brushSize: u8,
     pub hardness: u8,
     pub color: [u8; 4],
+    #[serde(default)]
+    pub symmetry: Option<SymmetrySpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,6 +88,8 @@ pub struct GradientParams {
     pub x1: i32,
     pub y1: i32,
     pub color: [u8; 4],
+    #[serde(default)]
+    pub symmetry: Option<SymmetrySpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,6 +99,8 @@ pub struct FillParams {
     pub cy: i32,
     pub color: [u8; 4],
     pub tolerance: u8,
+    #[serde(default)]
+    pub symmetry: Option<SymmetrySpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -2,10 +2,12 @@
 #![allow(non_snake_case)]
 
 mod blit;
+mod symmetry;
 #[cfg(test)]
 mod tests;
 
 pub use blit::*;
+pub use symmetry::*;
 
 use serde::{Deserialize, Serialize};
 
@@ -514,6 +516,49 @@ pub fn compositeSoftStroke(
     }
 }
 
+/// 计算线性渐变像素的源 alpha（`0..=255`），使用 `i64` 差值避免极端大坐标减法溢出或舍入偏差。
+pub(super) fn evalLinearGradientAlpha(
+    sx: i64,
+    sy: i64,
+    x0: i64,
+    y0: i64,
+    dx: f32,
+    dy: f32,
+    lenSq: f32,
+    useFallback: bool,
+    baseAlpha: f32,
+) -> u32 {
+    let t = if useFallback {
+        0.0
+    } else {
+        let px = (sx - x0) as f32;
+        let py = (sy - y0) as f32;
+        ((px * dx + py * dy) / lenSq).clamp(0.0, 1.0)
+    };
+    (baseAlpha * (1.0 - t)).round().clamp(0.0, 255.0) as u32
+}
+
+/// 将 straight-alpha 源色按给定 `srcA` 以 source-over 混合写入 4 字节目标像元。
+pub(super) fn blendStraightSourceOver(dst: &mut [u8], color: [u8; 4], srcA: u32) {
+    if srcA == 0 {
+        return;
+    }
+    let dr = dst[0] as u32;
+    let dg = dst[1] as u32;
+    let db = dst[2] as u32;
+    let da = dst[3] as u32;
+    let dstFactor = (da * (255 - srcA) + 127) / 255;
+    let outA = srcA + dstFactor;
+    if outA == 0 {
+        return;
+    }
+    let half = outA / 2;
+    dst[0] = (((color[0] as u32 * srcA + dr * dstFactor) + half) / outA).min(255) as u8;
+    dst[1] = (((color[1] as u32 * srcA + dg * dstFactor) + half) / outA).min(255) as u8;
+    dst[2] = (((color[2] as u32 * srcA + db * dstFactor) + half) / outA).min(255) as u8;
+    dst[3] = outA.min(255) as u8;
+}
+
 /// 沿 `(x0, y0) -> (x1, y1)` 绘制当前色到透明的线性渐变并按 straight-alpha source-over 混合。
 pub fn applyGradient(
     pixels: &mut Vec<u8>,
@@ -531,43 +576,30 @@ pub fn applyGradient(
     if width == 0 || height == 0 || pixels.len() < expected {
         return emptyDiff();
     }
-    let dx = (x1 - x0) as f32;
-    let dy = (y1 - y0) as f32;
+    let dx = (x1 as i64 - x0 as i64) as f32;
+    let dy = (y1 as i64 - y0 as i64) as f32;
     let lenSq = dx * dx + dy * dy;
     let useFallback = lenSq < 1e-3;
     let before = copyRect(pixels, width, 0, 0, width, height);
     let baseAlpha = color[3] as f32;
     for y in 0..height {
         for x in 0..width {
-            let t = if useFallback {
-                0.0
-            } else {
-                let px = (x as f32) - (x0 as f32);
-                let py = (y as f32) - (y0 as f32);
-                ((px * dx + py * dy) / lenSq).clamp(0.0, 1.0)
-            };
-            let srcA = (baseAlpha * (1.0 - t)).round().clamp(0.0, 255.0) as u32;
+            let srcA = evalLinearGradientAlpha(
+                x as i64,
+                y as i64,
+                x0 as i64,
+                y0 as i64,
+                dx,
+                dy,
+                lenSq,
+                useFallback,
+                baseAlpha,
+            );
             if srcA == 0 {
                 continue;
             }
             let base = ((y as usize) * (width as usize) + (x as usize)) * 4;
-            let dr = pixels[base] as u32;
-            let dg = pixels[base + 1] as u32;
-            let db = pixels[base + 2] as u32;
-            let da = pixels[base + 3] as u32;
-            let sr = color[0] as u32;
-            let sg = color[1] as u32;
-            let sb = color[2] as u32;
-            let dstFactor = (da * (255 - srcA) + 127) / 255;
-            let outA = srcA + dstFactor;
-            if outA == 0 {
-                continue;
-            }
-            let half = outA / 2;
-            pixels[base] = (((sr * srcA + dr * dstFactor) + half) / outA).min(255) as u8;
-            pixels[base + 1] = (((sg * srcA + dg * dstFactor) + half) / outA).min(255) as u8;
-            pixels[base + 2] = (((sb * srcA + db * dstFactor) + half) / outA).min(255) as u8;
-            pixels[base + 3] = outA.min(255) as u8;
+            blendStraightSourceOver(&mut pixels[base..base + 4], color, srcA);
         }
     }
     let after = copyRect(pixels, width, 0, 0, width, height);

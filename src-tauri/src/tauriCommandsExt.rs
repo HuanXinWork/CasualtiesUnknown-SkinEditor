@@ -113,6 +113,8 @@ pub struct WoundCompositePaintParams {
     pub lockedPart: Option<String>,
     #[serde(default = "defaultTrue")]
     pub mirror: bool,
+    #[serde(default)]
+    pub symmetry: Option<imageOps::SymmetrySpec>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -278,6 +280,7 @@ pub(crate) fn execWoundCompositePaint(
         hardness: params.hardness,
         lockedPart: params.lockedPart,
         mirror: params.mirror,
+        symmetry: params.symmetry,
     };
     api.woundComposite
         .paint(api, &params.skinRoot, &params.skinName, params.species.as_deref(), req)

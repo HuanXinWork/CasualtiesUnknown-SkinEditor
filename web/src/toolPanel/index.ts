@@ -13,14 +13,24 @@ import {
 } from "../apiClient";
 import { getRuntimeMode } from "../runtimeMode";
 import {
+  cycleActiveSymmetryMode,
   getPartDirtyRevision,
   markPartClean,
   markPartDirty,
   parsePartId,
   partIdToTargetPath,
   pushHistoryRecord,
+  resetSymmetryAxis,
+  resetWoundSymmetryAxis,
   sessionStore,
+  setSymmetryLocked,
+  setSymmetryMode,
+  setSymmetryWorkspacePath,
+  setWoundSymmetryLocked,
+  setWoundSymmetryMode,
 } from "../stateStore";
+import { mountSymmetryControls } from "../shared/symmetryControls";
+import { getWoundState } from "../woundViewPanel/sharedCache";
 import { getActivePaintSurface, subscribePaintSurfaceState } from "../stateStore/surfaceRegistry";
 import { flushWorkspace, replaceWorkspaceCache } from "../stateStore/workspacePersist";
 import { guardUnsavedCurrentPart } from "../partPanel/partSwitchGuard";
@@ -41,7 +51,7 @@ import {
 } from "./toolIcons";
 import { mountSettingsPopover } from "../settingsPanel";
 import { openSoftBrushDialog } from "./softBrushDialog";
-import { attachGlobalShortcuts, registerAction, setShortcutContext } from "../shortcuts";
+import { attachGlobalShortcuts, currentBindings, registerAction, setShortcutContext } from "../shortcuts";
 import { openDialogueModal } from "../dialoguePanel";
 
 const BRUSH_MIN = 1;
@@ -55,8 +65,11 @@ export function mountToolPanel(
   container.classList.add("panel");
   container.style.display = "flex";
   container.style.alignItems = "center";
+  container.style.flexWrap = "nowrap";
   container.style.gap = "8px";
   container.style.padding = "0 10px";
+  container.style.overflowX = "auto";
+  container.style.overflowY = "hidden";
   container.innerHTML =
     `<div data-role="tools-draw" style="display:flex;align-items:center;gap:4px;">` +
     `<button class="btn cp-tool-btn" data-tool="brush">${TOOL_ICONS.brush}</button>` +
@@ -77,6 +90,8 @@ export function mountToolPanel(
     `<button class="btn cp-tool-btn" data-tool="crop">${TOOL_ICONS.crop}</button>` +
     `<button class="btn cp-tool-btn" data-tool="pan">${TOOL_ICONS.pan}</button>` +
     `</div>` +
+    `<span class="toolbar-sep" aria-hidden="true"></span>` +
+    `<div data-role="symmetry-host" style="display:inline-flex;align-items:center;"></div>` +
     `<div data-role="history" style="display:flex;align-items:center;gap:4px;margin-left:auto;">` +
     `<button class="btn cp-tool-btn" data-role="undo">${ICON_UNDO}</button>` +
     `<button class="btn cp-tool-btn" data-role="redo">${ICON_REDO}</button>` +
@@ -118,6 +133,48 @@ export function mountToolPanel(
   const resetLayoutBtn = container.querySelector<HTMLButtonElement>('[data-role="reset-layout"]')!;
   const langHost = container.querySelector<HTMLSpanElement>('[data-role="lang-host"]')!;
   const themeHost = container.querySelector<HTMLSpanElement>('[data-role="theme-host"]')!;
+  setSymmetryWorkspacePath(workspacePath);
+  const symHost = container.querySelector<HTMLDivElement>('[data-role="symmetry-host"]')!;
+  const symControls = mountSymmetryControls(symHost, {
+    showLabel: true,
+    getState: () => {
+      const st = sessionStore.getState();
+      const shortcutHint = currentBindings()["symmetry.cycle"];
+      if (st.woundCompositeActive) {
+        const ws = getWoundState();
+        return {
+          mode: st.woundSymmetryMode,
+          locked: st.woundSymmetryLocked,
+          axisX2: st.woundSymmetryAxisX2,
+          axisY2: st.woundSymmetryAxisY2,
+          width: ws.canvasWidth || 264,
+          height: ws.canvasHeight || 248,
+          shortcutHint,
+        };
+      }
+      return {
+        mode: st.symmetryMode,
+        locked: st.symmetryLocked,
+        axisX2: st.symmetryAxisX2,
+        axisY2: st.symmetryAxisY2,
+        width: st.symmetryCanvasW,
+        height: st.symmetryCanvasH,
+        shortcutHint,
+      };
+    },
+    onModeChange: (mode) => {
+      if (sessionStore.getState().woundCompositeActive) setWoundSymmetryMode(mode, workspacePath);
+      else setSymmetryMode(mode, workspacePath);
+    },
+    onLockedChange: (locked) => {
+      if (sessionStore.getState().woundCompositeActive) setWoundSymmetryLocked(locked, workspacePath);
+      else setSymmetryLocked(locked, workspacePath);
+    },
+    onResetAxis: () => {
+      if (sessionStore.getState().woundCompositeActive) resetWoundSymmetryAxis();
+      else resetSymmetryAxis();
+    },
+  });
   const langUnsubscribe = mountLangButton(langHost);
   const themeUnsubscribe = mountThemeButton(themeHost, workspacePath);
 
@@ -174,6 +231,7 @@ export function mountToolPanel(
       ? (activeSurface.canRedo ? !activeSurface.canRedo() : false)
       : currentPartId === null;
     saveBtn.disabled = savingNow || !hasTarget;
+    symControls.refresh();
     applyTexts();
   }
 
@@ -345,6 +403,9 @@ export function mountToolPanel(
       const next = Math.max(BRUSH_MIN, cur - 1);
       if (next !== cur) sessionStore.setState({ brushSize: next });
     }),
+    registerAction("symmetry.cycle", () => {
+      cycleActiveSymmetryMode(workspacePath);
+    }),
   ];
   setShortcutContext({
     triggerHistoryPanel: () => historyToggleBtn.click(),
@@ -463,6 +524,7 @@ export function mountToolPanel(
     langUnsubscribe();
     langUnsubscribe2();
     themeUnsubscribe();
+    symControls.destroy();
     historyPopover();
     settingsPopover.destroy();
     detachShortcuts();

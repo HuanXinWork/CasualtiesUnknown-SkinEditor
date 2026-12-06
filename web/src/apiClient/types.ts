@@ -6,6 +6,8 @@ import type {
   ThemeConfig,
   WorkspaceLayout,
 } from "../stateStore/types";
+import type { SymmetryMode, SymmetrySpec } from "../shared/symmetry";
+export type { SymmetryMode, SymmetrySpec };
 
 export interface ApiError {
   code: string;
@@ -84,6 +86,7 @@ export interface BrushParams {
   cy: number;
   brushSize: number;
   color: [number, number, number, number];
+  symmetry?: SymmetrySpec;
 }
 
 export interface EraserParams {
@@ -91,6 +94,7 @@ export interface EraserParams {
   cx: number;
   cy: number;
   brushSize: number;
+  symmetry?: SymmetrySpec;
 }
 
 export interface ResizePartResult {
@@ -148,6 +152,7 @@ export interface GradientParams {
   x1: number;
   y1: number;
   color: [number, number, number, number];
+  symmetry?: SymmetrySpec;
 }
 
 export interface FillParams {
@@ -156,6 +161,7 @@ export interface FillParams {
   cy: number;
   color: [number, number, number, number];
   tolerance: number;
+  symmetry?: SymmetrySpec;
 }
 
 export interface SoftBrushParams {
@@ -165,6 +171,7 @@ export interface SoftBrushParams {
   brushSize: number;
   hardness: number;
   color: [number, number, number, number];
+  symmetry?: SymmetrySpec;
 }
 
 export interface LayerMeta {

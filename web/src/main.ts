@@ -3,7 +3,12 @@
 import "./styles/theme.css";
 import "./styles/motion.css";
 import { applyTheme, defaultTheme } from "./stateStore/theme";
-import { normalizeSoftBrushHardness, sessionStore } from "./stateStore";
+import {
+  normalizeSoftBrushHardness,
+  sessionStore,
+  setSymmetryWorkspacePath,
+} from "./stateStore";
+import { normalizeSymmetryMode } from "./shared/symmetry";
 import {
   initWorkspaceCache,
   updateWorkspace,
@@ -36,7 +41,7 @@ import { mountAutoSave } from "./autoSave";
 import { showToast } from "./toast";
 import { ICON_CLOSE, ICON_PIN, ICON_PIN_OFF, ICON_REATTACH } from "./toolPanel/toolIcons";
 
-const APP_VERSION = "1.2.1";
+const APP_VERSION = "1.2.2";
 const DEFAULT_SKIN_ROOT = "data/skin";
 export const DEFAULT_WORKSPACE_PATH = "data/workspace.json";
 
@@ -94,6 +99,7 @@ if (panelIdParam) {
 async function mountMainWindow(): Promise<void> {
   try {
     const ws = await initWorkspaceCache(DEFAULT_WORKSPACE_PATH);
+    setSymmetryWorkspacePath(DEFAULT_WORKSPACE_PATH);
     applyTheme(ws.theme);
     sessionStore.setState({
       theme: ws.theme,
@@ -105,6 +111,10 @@ async function mountMainWindow(): Promise<void> {
       autoSaveIntervalSec: ws.layout.settings?.autoSaveIntervalSec ?? 60,
       switchSaveBehavior: ws.layout.settings?.switchSaveBehavior ?? "",
       softBrushHardness: normalizeSoftBrushHardness(ws.layout.settings?.softBrushHardness),
+      symmetryMode: normalizeSymmetryMode(ws.layout.settings?.symmetryMode),
+      symmetryLocked: ws.layout.settings?.symmetryLocked === true,
+      woundSymmetryMode: normalizeSymmetryMode(ws.layout.settings?.woundSymmetryMode),
+      woundSymmetryLocked: ws.layout.settings?.woundSymmetryLocked === true,
     });
     if (ws.source === "file") {
       lastLoadedPanels = ws.layout.panels as PanelLayout[];
@@ -233,7 +243,7 @@ function mountApp(): void {
   if (!root) return;
   root.innerHTML =
     `<div id="app-shell" style="display:flex;flex-direction:column;height:100vh;box-sizing:border-box;overflow:hidden;">` +
-    `<header id="app-tool-panel" style="flex:none;height:48px;margin:8px 8px 0;"></header>` +
+    `<header id="app-tool-panel" style="flex:none;height:48px;min-width:0;margin:8px 8px 0;overflow-x:auto;overflow-y:hidden;"></header>` +
     `<div style="flex:1;min-height:0;display:flex;gap:0;padding:8px;overflow:hidden;">` +
     `<aside id="app-sidebar-left" style="flex:0 0 ${getSize("mainPane.left") ?? 220}px;min-width:0;display:flex;"></aside>` +
     `<div class="layout-divider layout-divider-v" data-role="divider-left"></div>` +

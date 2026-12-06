@@ -38,7 +38,7 @@ pub(super) fn applyBrush(
         .get_mut(activeIdx)
         .ok_or_else(noActiveLayer)?;
     let layerId = layer.id.clone();
-    let diff = imageOps::applyBrush(
+    let diff = imageOps::applyBrushWithSymmetry(
         &mut layer.pixels,
         width,
         height,
@@ -46,6 +46,7 @@ pub(super) fn applyBrush(
         params.cy,
         params.brushSize,
         params.color,
+        params.symmetry,
     );
     match session.activeStroke.as_mut() {
         Some(stroke) if stroke.layerId == layerId => mergeStrokeRect(stroke, &diff),
@@ -76,13 +77,14 @@ pub(super) fn applyEraser(
         .get_mut(activeIdx)
         .ok_or_else(noActiveLayer)?;
     let layerId = layer.id.clone();
-    let diff = imageOps::applyEraser(
+    let diff = imageOps::applyEraserWithSymmetry(
         &mut layer.pixels,
         width,
         height,
         params.cx,
         params.cy,
         params.brushSize,
+        params.symmetry,
     );
     match session.activeStroke.as_mut() {
         Some(stroke) if stroke.layerId == layerId => mergeStrokeRect(stroke, &diff),
@@ -114,7 +116,7 @@ pub(super) fn applyGradient(
         .get_mut(activeIdx)
         .ok_or_else(noActiveLayer)?;
     let layerId = layer.id.clone();
-    let diff = imageOps::applyGradient(
+    let diff = imageOps::applyGradientWithSymmetry(
         &mut layer.pixels,
         width,
         height,
@@ -123,6 +125,7 @@ pub(super) fn applyGradient(
         params.x1,
         params.y1,
         params.color,
+        params.symmetry,
     );
     if diff.width != 0 && diff.height != 0 {
         session
@@ -149,7 +152,7 @@ pub(super) fn applyFill(
         .get_mut(activeIdx)
         .ok_or_else(noActiveLayer)?;
     let layerId = layer.id.clone();
-    let diff = imageOps::applyFill(
+    let diff = imageOps::applyFillWithSymmetry(
         &mut layer.pixels,
         width,
         height,
@@ -157,6 +160,7 @@ pub(super) fn applyFill(
         params.cy,
         params.color,
         params.tolerance,
+        params.symmetry,
     );
     if diff.width != 0 && diff.height != 0 {
         session
@@ -195,15 +199,27 @@ pub(super) fn applySoftBrush(
             .unwrap_or_else(|| vec![0u8; pixelLen / 4]),
         _ => vec![0u8; pixelLen / 4],
     };
-    let Some(rect) = imageOps::stampSoftCoverage(
-        &mut coverage,
-        width,
-        height,
-        params.cx,
-        params.cy,
-        params.brushSize,
-        params.hardness,
-    ) else {
+    // 所有镜像中心共用同一张 softCoverage（取 max），跨轴重叠时不叠深且合并为单个脏矩形。
+    let centers =
+        imageOps::expandStampCenters(params.cx, params.cy, width, height, params.symmetry);
+    let mut unionRect: Option<(u32, u32, u32, u32)> = None;
+    for (sx, sy) in centers {
+        if let Some(r) = imageOps::stampSoftCoverage(
+            &mut coverage,
+            width,
+            height,
+            sx,
+            sy,
+            params.brushSize,
+            params.hardness,
+        ) {
+            unionRect = Some(match unionRect {
+                Some(acc) => (acc.0.min(r.0), acc.1.min(r.1), acc.2.max(r.2), acc.3.max(r.3)),
+                None => r,
+            });
+        }
+    }
+    let Some(rect) = unionRect else {
         if let Some(s) = session.activeStroke.as_mut() {
             if s.layerId == layerId {
                 s.softCoverage = Some(coverage);
@@ -537,4 +553,158 @@ fn copyRectFromBuffer(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod symmetryTests {
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use crate::apiLayer::{
+        ApiLayer, BrushParams, CoreApi, FillParams, GradientParams, LoadPartParams, PartIdParams,
+        SoftBrushParams,
+    };
+    use crate::imageOps::{self, SymmetryMode, SymmetrySpec};
+    use crate::skinLoader::PartCategory;
+
+    struct Tmp(PathBuf);
+    impl Tmp {
+        fn new(tag: &str) -> Self {
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let p = std::env::temp_dir().join(format!(
+                "spe_paintops_sym_{}_{}_{}",
+                tag,
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn setupCanvas(tag: &str, w: u32, h: u32, pixels: &[u8]) -> (Tmp, CoreApi, String) {
+        let tmp = Tmp::new(tag);
+        let dir = tmp.0.join("sk").join("Body");
+        fs::create_dir_all(&dir).unwrap();
+        imageOps::savePng(&dir.join("p.png"), w, h, pixels).unwrap();
+        let api = CoreApi::new();
+        let loaded = api
+            .loadPartImage(LoadPartParams {
+                skinRoot: tmp.0.to_string_lossy().into_owned(),
+                skinName: "sk".into(),
+                category: PartCategory::Body,
+                partName: "p".into(),
+            })
+            .unwrap();
+        (tmp, api, loaded.partId)
+    }
+
+    fn layerPx(api: &CoreApi, partId: &str, w: u32, x: u32, y: u32) -> [u8; 4] {
+        let guard = api.sessions.lock().unwrap();
+        let buf = &guard[partId].state.layers[0].pixels;
+        let i = ((y * w + x) * 4) as usize;
+        [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
+    }
+
+    #[test]
+    fn fillGradientAndStrokeSymmetryUndoAtomically() {
+        let (w, h) = (10, 6);
+        let mut init = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            let i = ((y * w + 4) * 4) as usize;
+            init[i..i + 4].copy_from_slice(&[0, 0, 0, 255]);
+            init[i + 4..i + 8].copy_from_slice(&[0, 0, 0, 255]);
+        }
+        let (_tmp, api, pid) = setupCanvas("atomic", w, h, &init);
+        let xSym = Some(SymmetrySpec {
+            mode: SymmetryMode::X,
+            axisX2: None,
+            axisY2: None,
+        });
+
+        // 1) Fill 双独立区域 -> 单步撤销
+        api.applyFill(FillParams {
+            partId: pid.clone(),
+            cx: 1,
+            cy: 1,
+            color: [255, 0, 0, 255],
+            tolerance: 0,
+            symmetry: xSym,
+        })
+        .unwrap();
+        assert_eq!(layerPx(&api, &pid, w, 1, 1), [255, 0, 0, 255]);
+        assert_eq!(layerPx(&api, &pid, w, 8, 1), [255, 0, 0, 255]);
+        api.undo(PartIdParams { partId: pid.clone() }).unwrap();
+        assert_eq!(api.sessions.lock().unwrap()[&pid].state.layers[0].pixels, init);
+        assert!(api.undo(PartIdParams { partId: pid.clone() }).is_err());
+
+        // 2) Gradient 对称 -> 单步撤销
+        api.applyGradient(GradientParams {
+            partId: pid.clone(),
+            x0: 0,
+            y0: 0,
+            x1: 4,
+            y1: 0,
+            color: [0, 255, 0, 180],
+            symmetry: xSym,
+        })
+        .unwrap();
+        assert_eq!(layerPx(&api, &pid, w, 0, 2), layerPx(&api, &pid, w, 9, 2));
+        api.undo(PartIdParams { partId: pid.clone() }).unwrap();
+        assert_eq!(api.sessions.lock().unwrap()[&pid].state.layers[0].pixels, init);
+        assert!(api.undo(PartIdParams { partId: pid.clone() }).is_err());
+
+        // 3) 硬笔刷多点 stroke -> 单步撤销
+        api.beginStroke(PartIdParams { partId: pid.clone() }).unwrap();
+        api.applyBrush(BrushParams {
+            partId: pid.clone(),
+            cx: 1,
+            cy: 2,
+            brushSize: 2,
+            color: [10, 20, 30, 255],
+            symmetry: xSym,
+        })
+        .unwrap();
+        api.applyBrush(BrushParams {
+            partId: pid.clone(),
+            cx: 2,
+            cy: 4,
+            brushSize: 1,
+            color: [10, 20, 30, 255],
+            symmetry: xSym,
+        })
+        .unwrap();
+        api.endStroke(PartIdParams { partId: pid.clone() }).unwrap();
+        assert_eq!(layerPx(&api, &pid, w, 0, 1), [10, 20, 30, 255]);
+        assert_eq!(layerPx(&api, &pid, w, 9, 1), [10, 20, 30, 255]);
+        assert_eq!(layerPx(&api, &pid, w, 7, 4), [10, 20, 30, 255]);
+        api.undo(PartIdParams { partId: pid.clone() }).unwrap();
+        assert_eq!(api.sessions.lock().unwrap()[&pid].state.layers[0].pixels, init);
+        assert!(api.undo(PartIdParams { partId: pid.clone() }).is_err());
+
+        // 4) 柔边笔刷跨轴 stroke -> 不叠深且单步撤销
+        api.beginStroke(PartIdParams { partId: pid.clone() }).unwrap();
+        api.applySoftBrush(SoftBrushParams {
+            partId: pid.clone(),
+            cx: 3,
+            cy: 3,
+            brushSize: 6,
+            hardness: 128,
+            color: [255, 0, 0, 120],
+            symmetry: xSym,
+        })
+        .unwrap();
+        api.endStroke(PartIdParams { partId: pid.clone() }).unwrap();
+        assert_eq!(layerPx(&api, &pid, w, 3, 3), layerPx(&api, &pid, w, 6, 3));
+        assert!(layerPx(&api, &pid, w, 3, 3)[3] <= 120);
+        api.undo(PartIdParams { partId: pid.clone() }).unwrap();
+        assert_eq!(api.sessions.lock().unwrap()[&pid].state.layers[0].pixels, init);
+        assert!(api.undo(PartIdParams { partId: pid.clone() }).is_err());
+    }
 }

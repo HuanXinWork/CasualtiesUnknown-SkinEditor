@@ -8,8 +8,8 @@ use crate::imageOps;
 use crate::woundView::{WoundPartLayout, WOUND_LAYOUT};
 
 use super::{
-    blendSoftOver, encodePatch, expandPolyline, hasColoredPixels, slotTopLeft, WoundBufferPatch,
-    WoundChannel, WoundCompositeResponse, WoundPaintRequest, WoundPaintTool, WoundPartState,
+    blendSoftOver, encodePatch, hasColoredPixels, slotTopLeft, WoundBufferPatch,
+    WoundChannel, WoundCompositeResponse, WoundPaintRequest, WoundPartState,
     COMP_CX, COMP_CY, COMP_H, COMP_W, MAX_UNDO_STEPS, OVERLAY_DISFIGURED, OVERLAY_EYE_GONE,
 };
 
@@ -54,12 +54,12 @@ pub(super) struct WoundCompositeSession {
 }
 
 #[derive(Debug, Clone)]
-struct HitInfo {
-    partId: String,
-    key: String,
-    baseKey: String,
-    lx: u32,
-    ly: u32,
+pub(super) struct HitInfo {
+    pub partId: String,
+    pub key: String,
+    pub baseKey: String,
+    pub lx: u32,
+    pub ly: u32,
 }
 
 impl WoundCompositeSession {
@@ -134,107 +134,43 @@ impl WoundCompositeSession {
         self.undoStack.push_back(step);
     }
 
+    pub(super) fn hasNoActiveStroke(&self) -> bool {
+        self.activeStroke.is_none()
+    }
+
     pub(super) fn applyPaint(&mut self, req: &WoundPaintRequest) -> WoundCompositeResponse {
-        if req.points.is_empty() {
-            return self.buildPatchResponse(&BTreeSet::new(), None);
-        }
-        let managedLocally = self.activeStroke.is_none();
-        if managedLocally {
-            self.beginStroke();
-        }
+        super::symmetry::applyPaintWithSymmetry(self, req)
+    }
 
-        let mut changedKeys = BTreeSet::new();
-        let mut lastHit: Option<(String, u32, u32)> = None;
-        let locked = req
-            .lockedPart
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-
-        match req.tool {
-            WoundPaintTool::Fill => {
-                let pt = req.points[0];
-                if let Some(hit) = self.resolveHit(pt.x, pt.y, req.channel, locked, req.mirror) {
-                    lastHit = Some((hit.partId.clone(), hit.lx, hit.ly));
-                    if self.applyFloodFill(&hit, req.color) {
-                        changedKeys.insert(hit.key);
-                    }
-                }
-            }
-            WoundPaintTool::Brush | WoundPaintTool::Eraser => {
-                let brushSize = req.radius.clamp(1, 32) as i32;
-                let half = brushSize / 2;
-                let fillPixel = if req.tool == WoundPaintTool::Eraser {
-                    [0, 0, 0, 0]
-                } else {
-                    req.color
-                };
-                for (px, py) in expandPolyline(&req.points) {
-                    if let Some(h) = self.resolveHit(px, py, req.channel, locked, req.mirror) {
-                        lastHit = Some((h.partId, h.lx, h.ly));
-                    }
-                    let (x0, y0) = (px - half, py - half);
-                    for gy in y0..(y0 + brushSize) {
-                        for gx in x0..(x0 + brushSize) {
-                            let Some(hit) =
-                                self.resolveHit(gx, gy, req.channel, locked, req.mirror)
-                            else {
-                                continue;
-                            };
-                            if self.writeHardPixel(&hit, fillPixel) {
-                                changedKeys.insert(hit.key);
-                            }
-                        }
-                    }
-                }
-            }
-            WoundPaintTool::SoftBrush => {
-                let radiusF = (req.radius.clamp(1, 32) as f32) / 2.0;
-                let hardness = req.hardness.unwrap_or(128);
-                let inner = (radiusF * (hardness as f32 / 255.0))
-                    .min(radiusF - 0.5)
-                    .max(0.0);
-                let feather = (radiusF - inner).max(0.5);
-                for (px, py) in expandPolyline(&req.points) {
-                    if let Some(h) = self.resolveHit(px, py, req.channel, locked, req.mirror) {
-                        lastHit = Some((h.partId, h.lx, h.ly));
-                    }
-                    let x0 = (px as f32 - radiusF).floor() as i32;
-                    let y0 = (py as f32 - radiusF).floor() as i32;
-                    let x1 = (px as f32 + radiusF).ceil() as i32;
-                    let y1 = (py as f32 + radiusF).ceil() as i32;
-                    let (cxf, cyf) = (px as f32 + 0.5, py as f32 + 0.5);
-                    for gy in y0..=y1 {
-                        for gx in x0..=x1 {
-                            let dist = ((gx as f32 + 0.5 - cxf).powi(2)
-                                + (gy as f32 + 0.5 - cyf).powi(2))
-                            .sqrt();
-                            if dist > radiusF {
-                                continue;
-                            }
-                            let t = if dist <= inner { 1.0 } else { 1.0 - (dist - inner) / feather };
-                            let cov = (t.clamp(0.0, 1.0) * 255.0).round() as u8;
-                            if cov == 0 {
-                                continue;
-                            }
-                            let Some(hit) =
-                                self.resolveHit(gx, gy, req.channel, locked, req.mirror)
-                            else {
-                                continue;
-                            };
-                            if self.writeSoftPixel(&hit, cov, req.color) {
-                                changedKeys.insert(hit.key);
-                            }
-                        }
-                    }
-                }
-            }
+    /// 懒克隆缺失 `*R` 或回退读取基线时，优先读取本笔开始前的 `baseKey` 快照，
+    /// 避免同笔先写左肢 `baseKey` 后，右肢再克隆出已被改脏的像素。
+    fn resolveFallbackBaseBuffer(&self, baseKey: &str) -> Option<&WoundBuffer> {
+        if let Some(Some(orig)) = self
+            .activeStroke
+            .as_ref()
+            .and_then(|s| s.beforeBuffers.get(baseKey))
+        {
+            return Some(orig);
         }
+        self.buffers.get(baseKey)
+    }
 
-        if managedLocally {
-            self.finalizeStroke();
+    /// 命中判定读取整笔开始前的只读基线，避免同一 `activeStroke` 跨批次续笔重送衔接点时
+    /// 因前一批已擦除顶层 alpha 而穿透命中小腿等重叠下层拆件。
+    fn resolveHitBaselineBuffer(&self, targetKey: &str, baseKey: &str) -> Option<&WoundBuffer> {
+        if let Some(entry) = self
+            .activeStroke
+            .as_ref()
+            .and_then(|s| s.beforeBuffers.get(targetKey))
+        {
+            return match entry {
+                Some(orig) => Some(orig),
+                None => self.resolveFallbackBaseBuffer(baseKey),
+            };
         }
-        self.buildPatchResponse(&changedKeys, lastHit)
+        self.buffers
+            .get(targetKey)
+            .or_else(|| self.resolveFallbackBaseBuffer(baseKey))
     }
 
     fn ensureMutableBuffer(&mut self, key: &str, baseKey: &str) -> bool {
@@ -245,7 +181,7 @@ impl WoundCompositeSession {
                 .or_insert_with(|| self.buffers.get(key).cloned());
         }
         if !self.buffers.contains_key(key) {
-            let Some(cloned) = self.buffers.get(baseKey).cloned() else {
+            let Some(cloned) = self.resolveFallbackBaseBuffer(baseKey).cloned() else {
                 return false;
             };
             self.buffers.insert(key.to_string(), cloned);
@@ -253,46 +189,79 @@ impl WoundCompositeSession {
         true
     }
 
-    fn writeHardPixel(&mut self, hit: &HitInfo, color: [u8; 4]) -> bool {
+    pub(super) fn writeHardPixel(&mut self, hit: &HitInfo, color: [u8; 4]) -> bool {
+        let Some(readBuf) = self
+            .buffers
+            .get(&hit.key)
+            .or_else(|| self.resolveFallbackBaseBuffer(&hit.baseKey))
+        else {
+            return false;
+        };
+        if hit.lx >= readBuf.width || hit.ly >= readBuf.height {
+            return false;
+        }
+        let off = ((hit.ly as usize) * (readBuf.width as usize) + (hit.lx as usize)) * 4;
+        if readBuf.pixels[off..off + 4] == color {
+            return false;
+        }
         if !self.ensureMutableBuffer(&hit.key, &hit.baseKey) {
             return false;
         }
         let Some(buf) = self.buffers.get_mut(&hit.key) else {
             return false;
         };
-        if hit.lx >= buf.width || hit.ly >= buf.height {
-            return false;
-        }
-        let off = ((hit.ly as usize) * (buf.width as usize) + (hit.lx as usize)) * 4;
-        if buf.pixels[off..off + 4] == color {
-            return false;
-        }
         buf.pixels[off..off + 4].copy_from_slice(&color);
         self.dirtyFiles.insert(hit.key.clone());
         true
     }
 
-    fn writeSoftPixel(&mut self, hit: &HitInfo, cov: u8, color: [u8; 4]) -> bool {
+    pub(super) fn writeSoftPixel(&mut self, hit: &HitInfo, cov: u8, color: [u8; 4]) -> bool {
+        let Some((w, h, curPixel, basePixel)) = self
+            .buffers
+            .get(&hit.key)
+            .or_else(|| self.resolveFallbackBaseBuffer(&hit.baseKey))
+            .and_then(|b| {
+                if hit.lx >= b.width || hit.ly >= b.height {
+                    return None;
+                }
+                let pi = (hit.ly as usize) * (b.width as usize) + (hit.lx as usize);
+                let off = pi * 4;
+                let cur = [b.pixels[off], b.pixels[off + 1], b.pixels[off + 2], b.pixels[off + 3]];
+                let base = self
+                    .activeStroke
+                    .as_ref()
+                    .and_then(|s| s.softBaselines.get(&hit.key))
+                    .map(|buf| [buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+                    .unwrap_or(cur);
+                Some((b.width, b.height, cur, base))
+            })
+        else {
+            return false;
+        };
+        let pi = (hit.ly as usize) * (w as usize) + (hit.lx as usize);
+        let prevCov = self
+            .activeStroke
+            .as_ref()
+            .and_then(|s| s.softCoverage.get(&hit.key))
+            .and_then(|c| c.get(pi).copied())
+            .unwrap_or(0);
+        if cov <= prevCov {
+            return false;
+        }
+        let blended = blendSoftOver(basePixel, color, cov);
+        if curPixel == blended {
+            return false;
+        }
         if !self.ensureMutableBuffer(&hit.key, &hit.baseKey) {
             return false;
         }
-        let Some((w, h)) = self.buffers.get(&hit.key).map(|b| (b.width, b.height)) else {
-            return false;
-        };
-        if hit.lx >= w || hit.ly >= h {
-            return false;
-        }
-        let pi = (hit.ly as usize) * (w as usize) + (hit.lx as usize);
         let total = (w as usize) * (h as usize);
-        let newCov = {
-            let Some(stroke) = self.activeStroke.as_mut() else {
-                return false;
-            };
-            let currentPixels = &self.buffers[&hit.key].pixels;
+        if let Some(stroke) = self.activeStroke.as_mut() {
+            let initialPixels = &self.buffers[&hit.key].pixels;
             stroke
                 .softBaselines
                 .entry(hit.key.clone())
-                .or_insert_with(|| currentPixels.clone());
+                .or_insert_with(|| initialPixels.clone());
             let covBuf = stroke
                 .softCoverage
                 .entry(hit.key.clone())
@@ -300,33 +269,22 @@ impl WoundCompositeSession {
             if covBuf.len() < total {
                 covBuf.resize(total, 0);
             }
-            if cov <= covBuf[pi] {
-                return false;
-            }
             covBuf[pi] = cov;
-            cov
-        };
-        let baselinePixel = {
-            let base = &self.activeStroke.as_ref().unwrap().softBaselines[&hit.key];
-            let off = pi * 4;
-            [base[off], base[off + 1], base[off + 2], base[off + 3]]
-        };
-        let blended = blendSoftOver(baselinePixel, color, newCov);
-        let buf = self.buffers.get_mut(&hit.key).unwrap();
-        let off = pi * 4;
-        if buf.pixels[off..off + 4] == blended {
+        } else {
             return false;
         }
+        let buf = self.buffers.get_mut(&hit.key).unwrap();
+        let off = pi * 4;
         buf.pixels[off..off + 4].copy_from_slice(&blended);
         self.dirtyFiles.insert(hit.key.clone());
         true
     }
 
-    fn applyFloodFill(&mut self, hit: &HitInfo, color: [u8; 4]) -> bool {
+    pub(super) fn applyFloodFill(&mut self, hit: &HitInfo, color: [u8; 4]) -> bool {
         let Some(srcBuf) = self
             .buffers
             .get(&hit.key)
-            .or_else(|| self.buffers.get(&hit.baseKey))
+            .or_else(|| self.resolveFallbackBaseBuffer(&hit.baseKey))
             .cloned()
         else {
             return false;
@@ -352,7 +310,7 @@ impl WoundCompositeSession {
         false
     }
 
-    fn resolveHit(
+    pub(super) fn resolveHit(
         &self,
         gx: i32,
         gy: i32,
@@ -402,11 +360,8 @@ impl WoundCompositeSession {
                 } else {
                     baseKey.to_string()
                 };
-                // 右侧非镜像首次绘制前 `*R` 尚未克隆，读基线时回退基础拆件以获取尺寸与像素透明度。
-                let readBuf = self
-                    .buffers
-                    .get(&targetKey)
-                    .or_else(|| self.buffers.get(baseKey))?;
+                // 命中判定统一读取整笔开始前快照（缺失 `*R` 回退 `baseKey` 笔前基线）。
+                let readBuf = self.resolveHitBaselineBuffer(&targetKey, baseKey)?;
                 let (rx, ry) = slotTopLeft(slotCx, layout.cy, readBuf.width, readBuf.height);
                 if gx < rx
                     || gy < ry
@@ -666,7 +621,7 @@ impl WoundCompositeSession {
         self.assembleResponse(buffers, None)
     }
 
-    fn buildPatchResponse(
+    pub(super) fn buildPatchResponse(
         &self,
         changedKeys: &BTreeSet<String>,
         hit: Option<(String, u32, u32)>,

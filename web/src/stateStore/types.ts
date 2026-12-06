@@ -1,5 +1,7 @@
 // 与 Rust 后端 serde 结构体字段 1:1 对齐的共享数据模型。
 
+import type { SymmetryMode } from "../shared/symmetry";
+
 export type PartCategory =
   | "Body"
   | "Head"
@@ -232,6 +234,10 @@ export interface WorkspaceSettings {
   colorPaletteCustom?: Array<[number, number, number] | null>;
   partGroupsCollapsed?: Record<string, boolean>;
   shortcuts?: Record<string, string>;
+  symmetryMode?: SymmetryMode;
+  symmetryLocked?: boolean;
+  woundSymmetryMode?: SymmetryMode;
+  woundSymmetryLocked?: boolean;
 }
 
 export interface ThemeConfig {

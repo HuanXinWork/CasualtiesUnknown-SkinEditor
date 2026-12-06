@@ -88,6 +88,31 @@ fn defaultSoftBrushHardness() -> u8 {
     128
 }
 
+fn defaultSymmetryMode() -> String {
+    "none".into()
+}
+
+/// 逐字段容错反序列化对称模式，非法类型/`null`/未知枚举值静默回退 `"none"` 而不令整份 workspace.json 失效。
+fn deserializeSymmetryMode<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = serde_json::Value::deserialize(deserializer)?;
+    match val.as_str() {
+        Some(s @ ("none" | "x" | "y" | "xy")) => Ok(s.to_string()),
+        _ => Ok(defaultSymmetryMode()),
+    }
+}
+
+/// 逐字段容错反序列化布尔值，非法类型/`null` 静默回退 `false`。
+fn deserializeLenientBool<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = serde_json::Value::deserialize(deserializer)?;
+    Ok(val.as_bool().unwrap_or(false))
+}
+
 /// 兼容旧版 `workspace.json` 的 `0.0..=1.0` 浮点硬度与新版 `0..=255` 整数硬度。
 fn deserializeSoftBrushHardness<'de, D>(deserializer: D) -> Result<u8, D::Error>
 where
@@ -148,6 +173,14 @@ pub struct WorkspaceSettings {
     pub softBrushHardness: u8,
     #[serde(default)]
     pub shortcuts: HashMap<String, String>,
+    #[serde(default = "defaultSymmetryMode", deserialize_with = "deserializeSymmetryMode")]
+    pub symmetryMode: String,
+    #[serde(default, deserialize_with = "deserializeLenientBool")]
+    pub symmetryLocked: bool,
+    #[serde(default = "defaultSymmetryMode", deserialize_with = "deserializeSymmetryMode")]
+    pub woundSymmetryMode: String,
+    #[serde(default, deserialize_with = "deserializeLenientBool")]
+    pub woundSymmetryLocked: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -207,6 +240,10 @@ pub fn defaultWorkspaceSettings() -> WorkspaceSettings {
         switchSaveBehavior: defaultSwitchSaveBehavior(),
         softBrushHardness: defaultSoftBrushHardness(),
         shortcuts: HashMap::new(),
+        symmetryMode: defaultSymmetryMode(),
+        symmetryLocked: false,
+        woundSymmetryMode: defaultSymmetryMode(),
+        woundSymmetryLocked: false,
     }
 }
 
@@ -466,6 +503,52 @@ mod tests {
         assert_eq!(parse("-0.2"), 0);
         let defaultSettings: WorkspaceSettings = serde_json::from_str("{}").expect("default");
         assert_eq!(defaultSettings.softBrushHardness, 128);
+        assert_eq!(defaultSettings.symmetryMode, "none");
+        assert!(!defaultSettings.symmetryLocked);
+        assert_eq!(defaultSettings.woundSymmetryMode, "none");
+        assert!(!defaultSettings.woundSymmetryLocked);
+    }
+
+    #[test]
+    fn invalidSymmetryPreferencesFallbackPerFieldWithoutDroppingWorkspace() {
+        let tmp = TempDir::new();
+        let path = tmp.path().join("workspace.json");
+        let raw = r##"{
+            "version": 1,
+            "layout": {
+                "version": 1,
+                "panels": [],
+                "splitRatios": {},
+                "activeSkin": "myOc",
+                "settings": {
+                    "showMotionDebugPanel": false,
+                    "softBrushHardness": 200,
+                    "symmetryMode": "diagonal",
+                    "symmetryLocked": null,
+                    "woundSymmetryMode": 1,
+                    "woundSymmetryLocked": "true"
+                }
+            },
+            "theme": {
+                "primary": "#111111",
+                "background": "#FFFFFF",
+                "surface": "#F5F5F5",
+                "onPrimary": "#FFFFFF",
+                "onBackground": "#000000",
+                "borderOpacity": 0.16
+            }
+        }"##;
+        fs::write(&path, raw).unwrap();
+        let (layout, _theme, source) = loadWorkspace(&path);
+        assert_eq!(source, WorkspaceSource::File);
+        assert_eq!(layout.activeSkin.as_deref(), Some("myOc"));
+        assert!(!layout.settings.showMotionDebugPanel);
+        assert_eq!(layout.settings.softBrushHardness, 200);
+        assert_eq!(layout.settings.symmetryMode, "none");
+        assert!(!layout.settings.symmetryLocked);
+        assert_eq!(layout.settings.woundSymmetryMode, "none");
+        assert!(!layout.settings.woundSymmetryLocked);
+        assert!(!path.with_extension("json.bak").exists());
     }
 
     #[test]

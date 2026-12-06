@@ -15,11 +15,8 @@ import {
   type LoadPartResult,
 } from "../apiClient";
 import {
-  markPartDirty,
-  normalizeSoftBrushHardness,
-  parsePartId,
-  pushHistoryRecord,
-  sessionStore,
+  getMainSymmetrySpec, markPartDirty, normalizeSoftBrushHardness,
+  parsePartId, pushHistoryRecord, sessionStore, syncSymmetryForPart,
 } from "../stateStore";
 import { subscribeLang, t } from "../i18n";
 import { localizePartName } from "../i18n/partNames";
@@ -39,6 +36,7 @@ import { attachAltCursor, sampleCanvasRgb } from "./eyedropper";
 import { openResizeDialog } from "./resizeDialog";
 import { mountTransformControls } from "./transformPanel";
 import { createZonesOverlayController } from "./zonesOverlay";
+import { createEditorSymmetryController } from "./symmetryController";
 
 const ZOOM_MIN = 0.1;
 
@@ -161,10 +159,18 @@ export function mountEditorCanvas(
     });
   }
 
+  const symCtrl = createEditorSymmetryController({
+    canvas, stageEl, gridEl, sourceCtx,
+    getPartId: () => currentPartId,
+    getDimensions: () => ({ width: currentWidth, height: currentHeight }),
+    isBusy: () => isPainting || isZonePainting || isGradient || isPanning,
+    requestRedraw: () => canvasOverlay.redraw(),
+  });
   const canvasOverlay = createCanvasOverlayController({
     overlayCanvas: canvasOverlayEl,
     statusBarEl,
     onOpenCanvasSize: () => openResizeModal("canvas"),
+    extraOverlay: symCtrl,
   });
 
   const cropOverlay = createCropOverlayController({
@@ -256,6 +262,7 @@ export function mountEditorCanvas(
     zonesOverlay.height = h;
     currentWidth = w;
     currentHeight = h;
+    syncSymmetryForPart(currentPartId, w, h);
     canvasOverlay.sync(w, h, zoom);
     cropOverlay.syncCanvasSize(w, h);
     updateInfoPanel();
@@ -285,6 +292,8 @@ export function mountEditorCanvas(
     currentBaseSize = null;
     mirrorCtrl.clear();
     zonesCtrl.clear();
+    syncSymmetryForPart(null, 0, 0);
+    symCtrl.clearGradientPreview();
     canvasOverlay.setBaseSize(null);
     canvasOverlay.setCursor(null, null);
     canvasOverlay.sync(0, 0, zoom);
@@ -385,6 +394,8 @@ export function mountEditorCanvas(
     const { brushSize, color, alpha, softBrushHardness } = sessionStore.getState();
     const tool = paintingTool;
     const rgba: [number, number, number, number] = [color[0], color[1], color[2], alpha];
+    const hardness = normalizeSoftBrushHardness(softBrushHardness);
+    const symmetry = getMainSymmetrySpec(currentWidth, currentHeight);
 
     enqueueStrokeOp(async () => {
       let lastDiff = null;
@@ -392,17 +403,10 @@ export function mountEditorCanvas(
         try {
           const diff =
             tool === "eraser"
-              ? await applyEraser({ partId, cx: px, cy: py, brushSize })
+              ? await applyEraser({ partId, cx: px, cy: py, brushSize, symmetry })
               : tool === "softBrush"
-                ? await applySoftBrush({
-                    partId,
-                    cx: px,
-                    cy: py,
-                    brushSize,
-                    hardness: normalizeSoftBrushHardness(softBrushHardness),
-                    color: rgba,
-                  })
-                : await applyBrush({ partId, cx: px, cy: py, brushSize, color: rgba });
+                ? await applySoftBrush({ partId, cx: px, cy: py, brushSize, hardness, color: rgba, symmetry })
+                : await applyBrush({ partId, cx: px, cy: py, brushSize, color: rgba, symmetry });
           if (diff.width > 0 && diff.height > 0) lastDiff = diff;
         } catch (e) {
           console.warn(`[editorCanvas] paint failed: ${(e as ApiError)?.message ?? String(e)}`);
@@ -416,6 +420,7 @@ export function mountEditorCanvas(
   }
 
   function onMouseDown(event: MouseEvent): void {
+    if (symCtrl.isDragging()) { event.preventDefault(); return; }
     const tool = sessionStore.getState().activeTool;
     const isPan =
       event.button === 1 ||
@@ -432,6 +437,7 @@ export function mountEditorCanvas(
       return;
     }
     if (event.button !== 0 || !currentPartId || tool === "crop") return;
+    if (symCtrl.handleMouseDown(event)) return;
 
     if ((tool === "brush" || tool === "eraser" || tool === "softBrush") && event.altKey) {
       const { cx, cy } = eventToPixel(event);
@@ -444,6 +450,7 @@ export function mountEditorCanvas(
       isGradient = true;
       gradientStartCx = cx;
       gradientStartCy = cy;
+      symCtrl.setGradientPreview(cx, cy, cx, cy);
       return;
     }
     if (tool === "fill") {
@@ -483,15 +490,10 @@ export function mountEditorCanvas(
     const { cx, cy } = eventToPixel(event);
     if (cx < 0 || cy < 0 || cx >= currentWidth || cy >= currentHeight) return;
     const { color, alpha } = sessionStore.getState();
+    const symmetry = getMainSymmetrySpec(currentWidth, currentHeight);
     enqueueStrokeOp(async () => {
       try {
-        const diff = await applyFill({
-          partId,
-          cx,
-          cy,
-          color: [color[0], color[1], color[2], alpha],
-          tolerance: 0,
-        });
+        const diff = await applyFill({ partId, cx, cy, color: [color[0], color[1], color[2], alpha], tolerance: 0, symmetry });
         if (diff.width === 0 || diff.height === 0) return;
         markPartDirty(partId);
         sessionStore.setState({ lastAppliedDiff: { partId, diff, phase: "after" } });
@@ -504,22 +506,17 @@ export function mountEditorCanvas(
 
   function finishGradient(event: MouseEvent): void {
     isGradient = false;
+    symCtrl.clearGradientPreview();
     const partId = currentPartId;
     if (!partId) return;
     const { cx: endCx, cy: endCy } = eventToPixel(event);
     const { color, alpha } = sessionStore.getState();
+    const symmetry = getMainSymmetrySpec(currentWidth, currentHeight);
     const x0 = gradientStartCx;
     const y0 = gradientStartCy;
     enqueueStrokeOp(async () => {
       try {
-        const diff = await applyGradient({
-          partId,
-          x0,
-          y0,
-          x1: endCx,
-          y1: endCy,
-          color: [color[0], color[1], color[2], alpha],
-        });
+        const diff = await applyGradient({ partId, x0, y0, x1: endCx, y1: endCy, color: [color[0], color[1], color[2], alpha], symmetry });
         if (diff.width === 0 || diff.height === 0) return;
         markPartDirty(partId);
         sessionStore.setState({ lastAppliedDiff: { partId, diff, phase: "after" } });
@@ -535,6 +532,11 @@ export function mountEditorCanvas(
       panOffsetX = panStartOffX + (event.clientX - panStartX);
       panOffsetY = panStartOffY + (event.clientY - panStartY);
       applyPan();
+      return;
+    }
+    if (isGradient) {
+      const { cx, cy } = eventToPixel(event);
+      symCtrl.setGradientPreview(gradientStartCx, gradientStartCy, cx, cy);
       return;
     }
     if (isZonePainting) {
@@ -554,7 +556,7 @@ export function mountEditorCanvas(
   function endActiveInteraction(event?: MouseEvent): void {
     if (isGradient) {
       if (event) finishGradient(event);
-      else isGradient = false;
+      else { isGradient = false; symCtrl.clearGradientPreview(); }
     }
     if (isPanning) {
       isPanning = false;
@@ -614,7 +616,8 @@ export function mountEditorCanvas(
 
   function onSessionChange(): void {
     const state = sessionStore.getState();
-    gridEl.style.cursor = cursorForTool(state.activeTool, isPanning);
+    if (!isPanning) symCtrl.syncCursor();
+    else gridEl.style.cursor = cursorForTool(state.activeTool, true);
     if (state.lastAppliedDiff !== lastAppliedDiffRef) {
       lastAppliedDiffRef = state.lastAppliedDiff;
       if (state.lastAppliedDiff && state.lastAppliedDiff.partId === currentPartId) {
@@ -688,11 +691,8 @@ export function mountEditorCanvas(
       return;
     }
     const { cx, cy } = eventToPixel(event);
-    if (cx >= 0 && cy >= 0 && cx < currentWidth && cy < currentHeight) {
-      canvasOverlay.setCursor(cx, cy);
-    } else {
-      canvasOverlay.setCursor(null, null);
-    }
+    canvasOverlay.setCursor(cx >= 0 && cy >= 0 && cx < currentWidth && cy < currentHeight ? cx : null, cx >= 0 && cy >= 0 && cx < currentWidth && cy < currentHeight ? cy : null);
+    symCtrl.handleStageMove(event, cx, cy);
   });
   stageEl.addEventListener("mouseleave", () => canvasOverlay.setCursor(null, null));
   document.addEventListener("mousemove", onDocMouseMove);
@@ -777,6 +777,7 @@ export function mountEditorCanvas(
     accessoryBar.destroy();
     zonesCtrl.destroy();
     canvasOverlay.destroy();
+    symCtrl.destroy();
     cropOverlay.destroy();
     detachInverted();
     detachAlt();

@@ -1,7 +1,8 @@
 // 画布区块（Zones）半透明叠加层渲染、遮罩圆刷连线绘制与持久化。
 
 import { loadZones, saveZones, type ApiError } from "../apiClient";
-import { bumpAccessoriesVersion, parsePartId, sessionStore } from "../stateStore";
+import { expandStampCenters } from "../shared/symmetry";
+import { bumpAccessoriesVersion, getMainSymmetrySpec, parsePartId, sessionStore } from "../stateStore";
 import { zonesStore } from "../stateStore/zonesStore";
 import type { ZoneEntry, ZonesData } from "../stateStore/types";
 
@@ -250,15 +251,24 @@ export function createZonesOverlayController(
       const targetId = erase ? 0 : Math.max(1, Math.min(255, activeZoneId | 0));
       const alphaSnapshot = baseCtx.getImageData(0, 0, currentZones.width, currentZones.height).data;
 
+      const symSpec = getMainSymmetrySpec(currentZones.width, currentZones.height);
+      const stampWithSymmetry = (px: number, py: number): boolean => {
+        let hit = false;
+        for (const [sx, sy] of expandStampCenters(px, py, currentZones!.width, currentZones!.height, symSpec)) {
+          if (stampCircle(sx, sy, radius, targetId, erase, alphaSnapshot)) hit = true;
+        }
+        return hit;
+      };
+
       let touched = false;
       if (prevCx >= 0 && prevCy >= 0 && (prevCx !== cx || prevCy !== cy)) {
         const steps = Math.max(Math.abs(cx - prevCx), Math.abs(cy - prevCy));
         for (let i = 1; i <= steps; i++) {
           const ix = Math.round(prevCx + ((cx - prevCx) * i) / steps);
           const iy = Math.round(prevCy + ((cy - prevCy) * i) / steps);
-          if (stampCircle(ix, iy, radius, targetId, erase, alphaSnapshot)) touched = true;
+          if (stampWithSymmetry(ix, iy)) touched = true;
         }
-      } else if (stampCircle(cx, cy, radius, targetId, erase, alphaSnapshot)) {
+      } else if (stampWithSymmetry(cx, cy)) {
         touched = true;
       }
 

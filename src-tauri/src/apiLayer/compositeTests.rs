@@ -185,6 +185,7 @@ fn compositePrefersSessionPixelsOverDisk() {
         cy: 0,
         brushSize: 1,
         color: [0, 0, 255, 255],
+        symmetry: None,
     })
     .expect("brush");
     let result = compositeOf(&api, tmp.path(), Orientation::Front);
@@ -325,6 +326,7 @@ fn motionCompositeUsesUnsavedSessionPixels() {
         cy: 0,
         brushSize: 1,
         color: [0, 0, 255, 255],
+        symmetry: None,
     })
     .expect("paint unsaved");
 
@@ -460,6 +462,7 @@ fn compositeResolvesDunePrefixedHandsAltAndHeadEyeVariants() {
         cy: 0,
         brushSize: 1,
         color: [42, 99, 180, 255],
+        symmetry: None,
     })
     .expect("brush");
 

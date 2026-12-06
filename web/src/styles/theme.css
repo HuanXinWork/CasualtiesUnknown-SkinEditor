@@ -620,6 +620,106 @@ body.cp-picking * {
   cursor: not-allowed;
 }
 
+/* 对称绘画控制条（主工具栏与医疗组合画布共用，兼容亮/暗主题高对比） */
+.sym-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  font-size: 11px;
+}
+
+.sym-label {
+  opacity: 0.72;
+  margin-right: 2px;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.sym-seg {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid rgba(var(--border-rgb), var(--border-opacity));
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.sym-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 6px;
+  border: 0;
+  background: transparent;
+  color: var(--on-background);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  line-height: 1;
+}
+
+.sym-bar-compact .sym-btn {
+  min-width: 22px;
+  height: 22px;
+  padding: 0 5px;
+}
+
+.sym-seg .sym-btn + .sym-btn {
+  border-left: 1px solid rgba(var(--border-rgb), var(--border-opacity));
+}
+
+.sym-btn:hover:not(:disabled) {
+  background: rgba(var(--border-rgb), 0.1);
+}
+
+.sym-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.sym-btn.active {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+.sym-btn.sym-mode-x.active {
+  background: #be185d;
+  color: #ffffff;
+}
+
+.sym-btn.sym-mode-y.active {
+  background: #b45309;
+  color: #ffffff;
+}
+
+.sym-btn.sym-mode-xy.active {
+  background: linear-gradient(135deg, #be185d 50%, #b45309 50%);
+  color: #ffffff;
+}
+
+/* 窄窗口下顶部工具栏保持单行并允许横向滚动，避免按钮被挤扁或裁切 */
+#app-tool-panel > * {
+  flex-shrink: 0;
+}
+
+.sym-icon-btn {
+  border: 1px solid rgba(var(--border-rgb), var(--border-opacity));
+  border-radius: 4px;
+  background: var(--surface);
+  padding: 0;
+}
+
+.sym-coord {
+  font-size: 11px;
+  opacity: 0.82;
+  padding: 0 3px;
+  white-space: nowrap;
+  user-select: none;
+}
+
 /* 紧凑深浅色自适应滚动条 */
 * {
   scrollbar-width: thin;

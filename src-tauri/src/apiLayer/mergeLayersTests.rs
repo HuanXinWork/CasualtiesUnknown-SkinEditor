@@ -67,6 +67,7 @@ fn paintPixel(api: &CoreApi, partId: &str, cx: i32, cy: i32, color: [u8; 4]) {
         cy,
         brushSize: 1,
         color,
+        symmetry: None,
     })
     .unwrap();
 }

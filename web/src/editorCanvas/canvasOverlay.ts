@@ -1,23 +1,39 @@
 // 画布高倍像素网格、Pivot (0.5, 0.5) 中心参考线叠加层与底部紧凑单行状态栏。
 
 import {
+  resetSymmetryAxis,
   sessionStore,
   setShowPixelGrid,
   setShowPivotCross,
+  setSymmetryLocked,
+  setSymmetryMode,
 } from "../stateStore";
+import {
+  cycleSymmetryMode,
+  hasSymmetryX,
+  hasSymmetryY,
+} from "../shared/symmetry";
+import { currentBindings } from "../shortcuts";
 import { subscribeLang, t } from "../i18n";
 
 const GRID_MIN_ZOOM = 6;
 const MAX_OVERLAY_BUFFER_DIM = 2048;
 
+export interface CanvasOverlayExtraLayer {
+  needsOverlay(): boolean;
+  drawOverlay(ctx: CanvasRenderingContext2D, bufW: number, bufH: number, unitScale: number): void;
+}
+
 export interface CanvasOverlayOptions {
   overlayCanvas: HTMLCanvasElement;
   statusBarEl: HTMLDivElement;
   onOpenCanvasSize: () => void;
+  extraOverlay?: CanvasOverlayExtraLayer;
 }
 
 export interface CanvasOverlayController {
   sync(canvasW: number, canvasH: number, zoom: number): void;
+  redraw(): void;
   setCursor(cx: number | null, cy: number | null): void;
   setBaseSize(baseSize: [number, number] | null): void;
   destroy(): void;
@@ -26,7 +42,7 @@ export interface CanvasOverlayController {
 export function createCanvasOverlayController(
   opts: CanvasOverlayOptions,
 ): CanvasOverlayController {
-  const { overlayCanvas, statusBarEl, onOpenCanvasSize } = opts;
+  const { overlayCanvas, statusBarEl, onOpenCanvasSize, extraOverlay } = opts;
   const overlayCtx = overlayCanvas.getContext("2d");
 
   statusBarEl.innerHTML =
@@ -34,6 +50,9 @@ export function createCanvasOverlayController(
     `<span class="mono editor-status-item" data-role="st-zoom">100%</span>` +
     `<span class="mono editor-status-item" data-role="st-size">-</span>` +
     `<span class="editor-status-actions">` +
+    `<button type="button" class="editor-status-btn" data-role="st-sym"></button>` +
+    `<button type="button" class="editor-status-btn" data-role="st-sym-lock"></button>` +
+    `<button type="button" class="editor-status-btn" data-role="st-sym-reset"></button>` +
     `<button type="button" class="editor-status-btn" data-role="st-grid"></button>` +
     `<button type="button" class="editor-status-btn" data-role="st-pivot"></button>` +
     `<button type="button" class="editor-status-btn" data-role="st-canvas-size" disabled></button>` +
@@ -42,6 +61,9 @@ export function createCanvasOverlayController(
   const coordEl = statusBarEl.querySelector<HTMLSpanElement>('[data-role="st-coord"]')!;
   const zoomEl = statusBarEl.querySelector<HTMLSpanElement>('[data-role="st-zoom"]')!;
   const sizeEl = statusBarEl.querySelector<HTMLSpanElement>('[data-role="st-size"]')!;
+  const symBtn = statusBarEl.querySelector<HTMLButtonElement>('[data-role="st-sym"]')!;
+  const symLockBtn = statusBarEl.querySelector<HTMLButtonElement>('[data-role="st-sym-lock"]')!;
+  const symResetBtn = statusBarEl.querySelector<HTMLButtonElement>('[data-role="st-sym-reset"]')!;
   const gridBtn = statusBarEl.querySelector<HTMLButtonElement>('[data-role="st-grid"]')!;
   const pivotBtn = statusBarEl.querySelector<HTMLButtonElement>('[data-role="st-pivot"]')!;
   const canvasSizeBtn = statusBarEl.querySelector<HTMLButtonElement>('[data-role="st-canvas-size"]')!;
@@ -52,11 +74,24 @@ export function createCanvasOverlayController(
   let cursorX: number | null = null;
   let cursorY: number | null = null;
   let currentBaseSize: [number, number] | null = null;
-  let lastGrid = sessionStore.getState().showPixelGrid;
-  let lastPivot = sessionStore.getState().showPivotCross;
+  const initSt = sessionStore.getState();
+  let lastGrid = initSt.showPixelGrid;
+  let lastPivot = initSt.showPivotCross;
+  let lastSymMode = initSt.symmetryMode;
+  let lastSymLocked = initSt.symmetryLocked;
+  let lastSymX2 = initSt.symmetryAxisX2;
+  let lastSymY2 = initSt.symmetryAxisY2;
+  let lastShortcuts = initSt.shortcuts;
 
   function renderStatusBar(): void {
-    const { showPixelGrid, showPivotCross } = sessionStore.getState();
+    const {
+      showPixelGrid,
+      showPivotCross,
+      symmetryMode,
+      symmetryLocked,
+      symmetryAxisX2,
+      symmetryAxisY2,
+    } = sessionStore.getState();
     coordEl.textContent =
       cursorX !== null && cursorY !== null ? `(${cursorX}, ${cursorY})` : "(-, -)";
     zoomEl.textContent = `${Math.round(zoom * 100)}%`;
@@ -70,6 +105,22 @@ export function createCanvasOverlayController(
       sizeEl.textContent = "-";
       canvasSizeBtn.disabled = true;
     }
+    const symActive = symmetryMode !== "none";
+    const modeTag = symmetryMode === "none" ? t("symmetry.off") : symmetryMode.toUpperCase();
+    const symKey = currentBindings()["symmetry.cycle"];
+    symBtn.textContent = `${t("symmetry.short")}:${modeTag}`;
+    symBtn.title = symKey ? `${t("symmetry.cycleTip")} (${symKey})` : t("symmetry.cycleTip");
+    symBtn.classList.toggle("active", symActive);
+    symLockBtn.textContent = symmetryLocked ? "🔒" : "🔓";
+    symLockBtn.title = symmetryLocked ? t("symmetry.unlockTip") : t("symmetry.lockTip");
+    symLockBtn.disabled = !symActive;
+    symLockBtn.classList.toggle("active", symActive && symmetryLocked);
+    const isOffset =
+      (hasSymmetryX(symmetryMode) && symmetryAxisX2 !== null && symmetryAxisX2 !== canvasW) ||
+      (hasSymmetryY(symmetryMode) && symmetryAxisY2 !== null && symmetryAxisY2 !== canvasH);
+    symResetBtn.textContent = t("symmetry.centerShort");
+    symResetBtn.title = t("symmetry.resetTip");
+    symResetBtn.disabled = !symActive || canvasW <= 0 || canvasH <= 0 || !isOffset;
     gridBtn.textContent = t("editorCanvas.statusGrid");
     gridBtn.classList.toggle("active", showPixelGrid);
     pivotBtn.textContent = t("editorCanvas.statusPivot");
@@ -82,8 +133,9 @@ export function createCanvasOverlayController(
     const { showPixelGrid, showPivotCross } = sessionStore.getState();
     const drawGrid = showPixelGrid && zoom >= GRID_MIN_ZOOM && canvasW > 0 && canvasH > 0;
     const drawPivot = showPivotCross && canvasW > 0 && canvasH > 0;
+    const drawExtra = canvasW > 0 && canvasH > 0 && (extraOverlay?.needsOverlay() ?? false);
 
-    if (!drawGrid && !drawPivot) {
+    if (!drawGrid && !drawPivot && !drawExtra) {
       if (overlayCanvas.width !== 1 || overlayCanvas.height !== 1) {
         overlayCanvas.width = 1;
         overlayCanvas.height = 1;
@@ -163,8 +215,19 @@ export function createCanvasOverlayController(
       overlayCtx.stroke();
       overlayCtx.restore();
     }
+
+    if (drawExtra && extraOverlay) {
+      extraOverlay.drawOverlay(overlayCtx, bufW, bufH, dpr * clampScale);
+    }
   }
 
+  symBtn.addEventListener("click", () => {
+    setSymmetryMode(cycleSymmetryMode(sessionStore.getState().symmetryMode));
+  });
+  symLockBtn.addEventListener("click", () => {
+    setSymmetryLocked(!sessionStore.getState().symmetryLocked);
+  });
+  symResetBtn.addEventListener("click", () => resetSymmetryAxis());
   gridBtn.addEventListener("click", () => {
     setShowPixelGrid(!sessionStore.getState().showPixelGrid);
   });
@@ -176,9 +239,22 @@ export function createCanvasOverlayController(
   });
 
   const unsubStore = sessionStore.subscribe((st) => {
-    if (st.showPixelGrid !== lastGrid || st.showPivotCross !== lastPivot) {
+    if (
+      st.showPixelGrid !== lastGrid ||
+      st.showPivotCross !== lastPivot ||
+      st.symmetryMode !== lastSymMode ||
+      st.symmetryLocked !== lastSymLocked ||
+      st.symmetryAxisX2 !== lastSymX2 ||
+      st.symmetryAxisY2 !== lastSymY2 ||
+      st.shortcuts !== lastShortcuts
+    ) {
       lastGrid = st.showPixelGrid;
       lastPivot = st.showPivotCross;
+      lastSymMode = st.symmetryMode;
+      lastSymLocked = st.symmetryLocked;
+      lastSymX2 = st.symmetryAxisX2;
+      lastSymY2 = st.symmetryAxisY2;
+      lastShortcuts = st.shortcuts;
       renderStatusBar();
       redrawOverlay();
     }
@@ -195,6 +271,9 @@ export function createCanvasOverlayController(
       canvasH = h;
       zoom = z;
       renderStatusBar();
+      redrawOverlay();
+    },
+    redraw(): void {
       redrawOverlay();
     },
     setCursor(cx: number | null, cy: number | null): void {

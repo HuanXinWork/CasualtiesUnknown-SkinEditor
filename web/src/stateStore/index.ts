@@ -2,6 +2,7 @@
 
 import type { Orientation, PartCategory, ThemeConfig } from "./types";
 import type { HeadVariant, PixelDiff } from "../apiClient";
+import type { SymmetryMode } from "../shared/symmetry";
 import { defaultTheme } from "./theme";
 
 export type Tool =
@@ -66,6 +67,16 @@ export interface SessionState {
   lastResizedCanvas: CanvasSizeInfo | null;
   showPixelGrid: boolean;
   showPivotCross: boolean;
+  symmetryMode: SymmetryMode;
+  symmetryLocked: boolean;
+  symmetryAxisX2: number | null;
+  symmetryAxisY2: number | null;
+  symmetryCanvasW: number;
+  symmetryCanvasH: number;
+  woundSymmetryMode: SymmetryMode;
+  woundSymmetryLocked: boolean;
+  woundSymmetryAxisX2: number | null;
+  woundSymmetryAxisY2: number | null;
   activeZoneId: number;
   eraserMode: "part" | "zone";
   history: HistoryRecord[];
@@ -137,6 +148,16 @@ function buildInitialState(): SessionState {
     lastResizedCanvas: null,
     showPixelGrid: true,
     showPivotCross: true,
+    symmetryMode: "none",
+    symmetryLocked: false,
+    symmetryAxisX2: null,
+    symmetryAxisY2: null,
+    symmetryCanvasW: 0,
+    symmetryCanvasH: 0,
+    woundSymmetryMode: "none",
+    woundSymmetryLocked: false,
+    woundSymmetryAxisX2: null,
+    woundSymmetryAxisY2: null,
     activeZoneId: 1,
     eraserMode: "part",
     history: [],
@@ -297,6 +318,22 @@ export function bumpDialogueVersion(): void {
   const v = sessionStore.getState().dialogueVersion ?? 0;
   sessionStore.setState({ dialogueVersion: v + 1 });
 }
+
+export {
+  cycleActiveSymmetryMode,
+  getMainSymmetrySpec,
+  getWoundSymmetrySpec,
+  resetSymmetryAxis,
+  resetWoundSymmetryAxis,
+  setSymmetryAxis,
+  setSymmetryLocked,
+  setSymmetryMode,
+  setSymmetryWorkspacePath,
+  setWoundSymmetryAxis,
+  setWoundSymmetryLocked,
+  setWoundSymmetryMode,
+  syncSymmetryForPart,
+} from "./symmetryState";
 
 export {
   getActivePaintSurface,

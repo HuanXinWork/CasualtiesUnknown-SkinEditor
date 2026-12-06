@@ -2,6 +2,7 @@
 #![allow(non_snake_case)]
 
 mod session;
+mod symmetry;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -133,6 +134,7 @@ pub struct WoundPaintRequest {
     pub hardness: Option<u8>,
     pub lockedPart: Option<String>,
     pub mirror: bool,
+    pub symmetry: Option<imageOps::SymmetrySpec>,
 }
 
 #[derive(Default)]

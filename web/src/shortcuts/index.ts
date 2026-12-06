@@ -16,6 +16,7 @@ export type ActionId =
   | "tool.pan"
   | "brush.larger"
   | "brush.smaller"
+  | "symmetry.cycle"
   | "layer.mergeDown"
   | "panel.history"
   | "panel.settings";
@@ -34,6 +35,7 @@ export const ACTION_IDS: readonly ActionId[] = [
   "tool.pan",
   "brush.larger",
   "brush.smaller",
+  "symmetry.cycle",
   "layer.mergeDown",
   "panel.history",
   "panel.settings",
@@ -53,6 +55,7 @@ export const DEFAULT_SHORTCUTS: Readonly<Record<ActionId, string>> = Object.free
   "tool.pan": "H",
   "brush.larger": "]",
   "brush.smaller": "[",
+  "symmetry.cycle": "M",
   "layer.mergeDown": "Ctrl+E",
   "panel.history": "Ctrl+H",
   "panel.settings": "Ctrl+,",
@@ -99,7 +102,15 @@ export function encodeKeyCombo(e: KeyboardEvent): string | null {
 
 export function currentBindings(): Record<ActionId, string> {
   const overrides = sessionStore.getState().shortcuts ?? {};
-  return { ...DEFAULT_SHORTCUTS, ...overrides };
+  const merged: Record<ActionId, string> = { ...DEFAULT_SHORTCUTS, ...overrides };
+  // 若旧工作区未显式配置 symmetry.cycle 但已将默认键 M 绑定给其他动作，则置空以避免静默劫持。
+  if (!Object.prototype.hasOwnProperty.call(overrides, "symmetry.cycle")) {
+    const defKey = DEFAULT_SHORTCUTS["symmetry.cycle"];
+    if (ACTION_IDS.some((id) => id !== "symmetry.cycle" && merged[id] === defKey)) {
+      merged["symmetry.cycle"] = "";
+    }
+  }
+  return merged;
 }
 
 function shouldIgnoreEventTarget(target: EventTarget | null): boolean {
@@ -118,7 +129,7 @@ export function attachGlobalShortcuts(): () => void {
     if (!combo) return;
     const bindings = currentBindings();
     for (const id of ACTION_IDS) {
-      if (bindings[id] === combo) {
+      if (bindings[id] && bindings[id] === combo) {
         const handler = getActionHandler(id);
         if (handler) {
           e.preventDefault();

@@ -109,6 +109,7 @@ fn paintReq(
         hardness: (tool == WoundPaintTool::SoftBrush).then_some(64),
         lockedPart: lockedPart.map(str::to_string),
         mirror,
+        symmetry: None,
     }
 }
 
@@ -164,6 +165,7 @@ fn loadFallbacksAndPriorityAndCamelCaseJsonContract() {
         cy: 3,
         brushSize: 1,
         color: [200, 10, 250, 255],
+        symmetry: None,
     })
     .unwrap();
 
@@ -473,6 +475,7 @@ fn undoLimit50StepsAndBidirectionalCacheInvalidation() {
         cy: 1,
         brushSize: 1,
         color: [77, 88, 99, 255],
+        symmetry: None,
     })
     .unwrap();
     api.savePart(SavePartParams {
@@ -551,6 +554,7 @@ fn extendedEndpointsConfigMenuPreviewDialogueAndAutoGen() {
         cy: 0,
         brushSize: 1,
         color: [250, 200, 100, 255],
+        symmetry: None,
     })
     .unwrap();
 

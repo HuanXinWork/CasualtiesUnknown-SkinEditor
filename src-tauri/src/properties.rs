@@ -273,6 +273,7 @@ proptest! {
         api.applyBrush(BrushParams {
             partId: loaded.partId.clone(),
             cx: 0, cy: 0, brushSize: 1, color,
+            symmetry: None,
         })
         .expect("brush");
         api.savePart(SavePartParams {
