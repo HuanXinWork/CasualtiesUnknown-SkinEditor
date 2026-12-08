@@ -20,6 +20,7 @@ const SIDE_SPLIT_SUFFIXES = [
   "headback",
   "uparm",
   "downarm",
+  "hand",
   "mildownarm",
   "milkytorso",
   "thigh",
@@ -28,11 +29,25 @@ const SIDE_SPLIT_SUFFIXES = [
   "tail",
 ] as const;
 
+const DUNE_ALT_BARE_PARTS = new Set(["duneuparm", "dunedownarm", "dunehand", "dunethigh"]);
+
 export function isSideSplittablePartName(partName: string): boolean {
   if (partName.endsWith("F") || partName.endsWith("B")) return false;
   const lower = partName.toLowerCase();
-  if (lower.endsWith("handf") || lower.endsWith("handb")) return false;
+  // 与后端 `partManage::isSideSplittablePartName` 一致：拦截 `*Alt` 及 `handf`/`handb` 避免双重后缀。
+  if (lower.endsWith("alt") || lower.endsWith("handf") || lower.endsWith("handb")) return false;
   return SIDE_SPLIT_SUFFIXES.some((s) => lower.endsWith(s));
+}
+
+/** 计算拆分前/后侧后的目标部件名，与后端 `partManage::sidePartFileName` 保持一致（Dune 四肢后侧用 `*Alt`）。 */
+export function sidePartTargetName(partName: string, side: "F" | "B"): string {
+  if (side === "B") {
+    const bare = partName.startsWith("R_") ? partName.slice(2) : partName;
+    if (DUNE_ALT_BARE_PARTS.has(bare.toLowerCase())) {
+      return `${partName}Alt`;
+    }
+  }
+  return `${partName}${side}`;
 }
 
 export function isOrientationSplittablePartName(
@@ -338,12 +353,19 @@ export function mountMirrorPartControls(
                   : parsed.category === "Blood"
                     ? skin.blood
                     : skin.accessories;
+          const lowerNames = new Set(list.map((p) => p.name.toLowerCase()));
           if (sideEligible) {
-            sideF = !list.some((p) => p.name === `${partName}F`);
-            sideB = !list.some((p) => p.name === `${partName}B`);
+            const targetF = sidePartTargetName(partName, "F").toLowerCase();
+            const targetB = sidePartTargetName(partName, "B").toLowerCase();
+            // B 侧同时检查 `*Alt` 与 `*B`（大小写无关），防止新拆变体与既有旧后缀互抢。
+            sideF = !lowerNames.has(targetF);
+            sideB =
+              !lowerNames.has(targetB) &&
+              !lowerNames.has(`${partName}B`.toLowerCase()) &&
+              !lowerNames.has(`${partName}Alt`.toLowerCase());
           }
           if (orientEligible) {
-            orientR = !list.some((p) => p.name === `R_${partName}`);
+            orientR = !lowerNames.has(`r_${partName.toLowerCase()}`);
           }
           syncVisibility();
         })

@@ -7,6 +7,7 @@ import { showToast } from "../toast";
 import {
   buildPartFileName,
   inferPrefix,
+  isPartComboExisting,
   isPartFullyCreated,
   PART_CATALOG,
   type PartDef,
@@ -26,9 +27,9 @@ export function openAddPartDialog(opts: AddPartDialogOptions): void {
   const allDefs = PART_CATALOG[opts.category];
   if (!allDefs || allDefs.length === 0) return;
   const prefix = inferPrefix(opts.category, opts.existingNames);
-  const existing = new Set(opts.existingNames);
+  const existingLower = new Set(opts.existingNames.map((n) => n.toLowerCase()));
   const useTemplate = opts.category === "Accessories" || opts.category === "Blood";
-  const defs = allDefs.filter((d) => !isPartFullyCreated(d, prefix, existing));
+  const defs = allDefs.filter((d) => !isPartFullyCreated(d, prefix, existingLower));
   if (defs.length === 0) return;
 
   let selected: PartDef = defs[0];
@@ -134,7 +135,7 @@ export function openAddPartDialog(opts: AddPartDialogOptions): void {
   }
 
   function visibleDefs(): PartDef[] {
-    return defs.filter((d) => !isPartFullyCreated(d, prefix, existing));
+    return defs.filter((d) => !isPartFullyCreated(d, prefix, existingLower));
   }
 
   function missingCombos(def: PartDef): Array<{ side: "" | "F" | "B"; right: boolean }> {
@@ -143,8 +144,7 @@ export function openAddPartDialog(opts: AddPartDialogOptions): void {
     const out: Array<{ side: "" | "F" | "B"; right: boolean }> = [];
     for (const side of sides) {
       for (const right of rights) {
-        const fileName = buildPartFileName(prefix, def.base, side, right);
-        if (existing.has(fileName)) continue;
+        if (isPartComboExisting(prefix, def.base, side, right, existingLower)) continue;
         out.push({ side, right });
       }
     }
@@ -205,7 +205,7 @@ export function openAddPartDialog(opts: AddPartDialogOptions): void {
     const out: Array<{ side: "" | "F" | "B"; right: boolean }> = [];
     for (const s of sides) {
       for (const r of rights) {
-        if (existing.has(buildPartFileName(prefix, selected.base, s, r))) continue;
+        if (isPartComboExisting(prefix, selected.base, s, r, existingLower)) continue;
         out.push({ side: s, right: r });
       }
     }
@@ -228,7 +228,7 @@ export function openAddPartDialog(opts: AddPartDialogOptions): void {
         } else {
           await createPart(opts.skinRoot, opts.skinName, opts.category, fileName, width, height);
         }
-        existing.add(fileName);
+        existingLower.add(fileName.toLowerCase());
         created++;
       } catch (e) {
         if (!firstError && e && typeof e === "object" && "message" in e) {

@@ -541,3 +541,247 @@ fn compositeResolvesMilkyRenamedAndNativeDisfigured3() {
         "HeadVariant::Disfigured3 should fall back to experimentdisfigure2"
     );
 }
+
+fn insertMemorySession(
+    api: &CoreApi,
+    skinDir: &Path,
+    skinName: &str,
+    category: PartCategory,
+    partName: &str,
+    color: [u8; 4],
+) {
+    let key = partIdKey(skinName, category, partName);
+    let state = crate::imageOps::PartEditState {
+        partName: partName.to_string(),
+        width: 1,
+        height: 1,
+        layers: vec![crate::imageOps::Layer {
+            id: "layer0".into(),
+            name: "layer0".into(),
+            visible: true,
+            opacity: 255,
+            pixels: color.to_vec(),
+            transform: None,
+        }],
+    };
+    let session = PartSession::new(
+        state,
+        0,
+        skinDir.to_path_buf(),
+        categoryDir(category),
+        partName.to_string(),
+    );
+    api.sessions.lock().unwrap().insert(key, session);
+}
+
+#[test]
+fn compositeRendersUnsavedNonExperimentSessionParts() {
+    let tmp = TempDir::new();
+    let rootStr = tmp.path().to_string_lossy().into_owned();
+    let api = CoreApi::new();
+
+    // 1. Dune 命名仅存于内存会话且磁盘无 PNG：duneUpArm（前侧）与 duneUpArmAlt（后侧）必须被合成渲染。
+    let duneDir = tmp.path().join("memDune");
+    insertMemorySession(&api, &duneDir, "memDune", PartCategory::Body, "duneUpArm", [240, 120, 30, 255]);
+    insertMemorySession(&api, &duneDir, "memDune", PartCategory::Body, "duneUpArmAlt", [30, 160, 250, 255]);
+    assert!(!duneDir.join("Body").join("duneUpArm.png").exists());
+    assert!(!duneDir.join("Body").join("duneUpArmAlt.png").exists());
+
+    let duneRes = api
+        .getCompositeImage(CompositeParams {
+            skinRoot: rootStr.clone(),
+            skinName: "memDune".into(),
+            orientation: Orientation::Front,
+            expressionIndex: 0,
+            headVariant: None,
+            isRight: false,
+            timeSec: 0.0,
+        })
+        .expect("memDune composite");
+    assert_eq!(pixelAt(&duneRes, 50 + 3, 50 - 8), [240, 120, 30, 255], "unsaved duneUpArm session must render");
+    assert_eq!(pixelAt(&duneRes, 50 + 1, 50 - 11), [30, 160, 250, 255], "unsaved duneUpArmAlt session must render");
+
+    // 2. Milky 别名部件仅存于内存会话且磁盘无 PNG：milkytorso 必须命中 UpTorso 槽位。
+    let milkyDir = tmp.path().join("memMilky");
+    insertMemorySession(&api, &milkyDir, "memMilky", PartCategory::Body, "milkytorso", [15, 210, 90, 255]);
+    assert!(!milkyDir.join("Body").join("milkytorso.png").exists());
+
+    let milkyRes = api
+        .getCompositeImage(CompositeParams {
+            skinRoot: rootStr.clone(),
+            skinName: "memMilky".into(),
+            orientation: Orientation::Front,
+            expressionIndex: 0,
+            headVariant: None,
+            isRight: false,
+            timeSec: 0.0,
+        })
+        .expect("memMilky composite");
+    assert_eq!(pixelAt(&milkyRes, 50 + 6, 50 - 10), [15, 210, 90, 255], "unsaved milkytorso session must render");
+
+    // 3. 无前缀部件仅存于内存会话且磁盘无 PNG：UpTorso 必须按词根回退渲染。
+    let bareDir = tmp.path().join("memBare");
+    insertMemorySession(&api, &bareDir, "memBare", PartCategory::Body, "UpTorso", [210, 50, 190, 255]);
+    assert!(!bareDir.join("Body").join("UpTorso.png").exists());
+
+    let bareRes = api
+        .getCompositeImage(CompositeParams {
+            skinRoot: rootStr,
+            skinName: "memBare".into(),
+            orientation: Orientation::Front,
+            expressionIndex: 0,
+            headVariant: None,
+            isRight: false,
+            timeSec: 0.0,
+        })
+        .expect("memBare composite");
+    assert_eq!(pixelAt(&bareRes, 50 + 6, 50 - 10), [210, 50, 190, 255], "unsaved UpTorso session must render");
+}
+
+#[test]
+fn compositeRendersSplitDuneHandFAndRightOverride() {
+    let tmp = TempDir::new();
+    let rootStr = tmp.path().to_string_lossy().into_owned();
+    let bodyDir = tmp.path().join("duneHandSkin").join("Body");
+    fs::create_dir_all(&bodyDir).unwrap();
+    writeTinyPng(&bodyDir.join("duneHand.png"), [255, 0, 0, 255]);
+    writeTinyPng(&bodyDir.join("duneHandAlt.png"), [0, 255, 0, 255]);
+
+    let api = CoreApi::new();
+    // 拆分出 duneHandF 并刷成蓝色，再拆出 R_duneHandF / R_duneHandAlt。
+    api.createSidePart(CreateSidePartParams {
+        skinRoot: rootStr.clone(),
+        skinName: "duneHandSkin".into(),
+        category: PartCategory::Body,
+        partName: "duneHand".into(),
+        side: "F".into(),
+    })
+    .expect("split duneHandF");
+    writeTinyPng(&bodyDir.join("R_duneHandF.png"), [255, 255, 0, 255]);
+    writeTinyPng(&bodyDir.join("R_duneHandAlt.png"), [0, 255, 255, 255]);
+
+    let loadedF = api
+        .loadPartImage(LoadPartParams {
+            skinRoot: rootStr.clone(),
+            skinName: "duneHandSkin".into(),
+            category: PartCategory::Body,
+            partName: "duneHandF".into(),
+        })
+        .expect("load duneHandF");
+    api.applyBrush(BrushParams {
+        partId: loadedF.partId,
+        cx: 0,
+        cy: 0,
+        brushSize: 1,
+        color: [0, 0, 255, 255],
+        symmetry: None,
+    })
+    .expect("paint duneHandF");
+
+    let left = api
+        .getCompositeImage(CompositeParams {
+            skinRoot: rootStr.clone(),
+            skinName: "duneHandSkin".into(),
+            orientation: Orientation::Front,
+            expressionIndex: 0,
+            headVariant: None,
+            isRight: false,
+            timeSec: 0.0,
+        })
+        .expect("left composite");
+    assert_eq!(pixelAt(&left, 50 + 12, 50 + 2), [0, 0, 255, 255], "duneHandF must override duneHand");
+    assert_eq!(pixelAt(&left, 50 - 1, 50 + 2), [0, 255, 0, 255], "duneHandAlt must render on back hand");
+
+    let right = api
+        .getCompositeImage(CompositeParams {
+            skinRoot: rootStr,
+            skinName: "duneHandSkin".into(),
+            orientation: Orientation::Front,
+            expressionIndex: 0,
+            headVariant: None,
+            isRight: true,
+            timeSec: 0.0,
+        })
+        .expect("right composite");
+    assert_eq!(pixelAt(&right, 50 + 12, 50 + 2), [255, 255, 0, 255], "R_duneHandF must render when facing right");
+    assert_eq!(pixelAt(&right, 50 - 1, 50 + 2), [0, 255, 255, 255], "R_duneHandAlt must render when facing right");
+}
+
+#[test]
+fn compositeRendersAltOnlyRightOnlyCaseInsensitiveAndIsolatesSkinRoot() {
+    let tmpA = TempDir::new();
+    let tmpB = TempDir::new();
+    let rootA = tmpA.path().to_string_lossy().into_owned();
+    let rootB = tmpB.path().to_string_lossy().into_owned();
+    let api = CoreApi::new();
+
+    // 1. 仅存在 duneUpArmAlt（无 duneUpArm）时，后侧命中 duneUpArmAlt 且前侧不误借用。
+    let altBody = tmpA.path().join("altOnly").join("Body");
+    fs::create_dir_all(&altBody).unwrap();
+    writeTinyPng(&altBody.join("duneUpArmAlt.png"), [140, 40, 220, 255]);
+    let altRes = api
+        .getCompositeImage(CompositeParams {
+            skinRoot: rootA.clone(),
+            skinName: "altOnly".into(),
+            orientation: Orientation::Front,
+            expressionIndex: 0,
+            headVariant: None,
+            isRight: false,
+            timeSec: 0.0,
+        })
+        .expect("altOnly");
+    assert_eq!(pixelAt(&altRes, 50 + 1, 50 - 11), [140, 40, 220, 255]);
+    assert_eq!(pixelAt(&altRes, 50 + 3, 50 - 8), [0, 0, 0, 0]);
+
+    // 2. 仅存在 R_duneUpArm / R_duneUpArmAlt（无无前缀基名）时，朝右预览可命中。
+    let rightBody = tmpA.path().join("rightOnly").join("Body");
+    fs::create_dir_all(&rightBody).unwrap();
+    writeTinyPng(&rightBody.join("R_duneUpArm.png"), [250, 140, 20, 255]);
+    writeTinyPng(&rightBody.join("R_duneUpArmAlt.png"), [20, 200, 180, 255]);
+    let rightRes = api
+        .getCompositeImage(CompositeParams {
+            skinRoot: rootA.clone(),
+            skinName: "rightOnly".into(),
+            orientation: Orientation::Front,
+            expressionIndex: 0,
+            headVariant: None,
+            isRight: true,
+            timeSec: 0.0,
+        })
+        .expect("rightOnly");
+    assert_eq!(pixelAt(&rightRes, 50 + 3, 50 - 8), [250, 140, 20, 255]);
+    assert_eq!(pixelAt(&rightRes, 50 + 1, 50 - 11), [20, 200, 180, 255]);
+
+    // 3. 小写内存会话 `duneuparmalt` 必须被 `pickPartPixels` 大小写无关命中，且跨 `skinRoot` 同名皮肤互不串图。
+    let sameA = tmpA.path().join("sameSkin");
+    insertMemorySession(&api, &sameA, "sameSkin", PartCategory::Body, "duneUpArm", [255, 10, 10, 255]);
+    insertMemorySession(&api, &sameA, "sameSkin", PartCategory::Body, "duneuparmalt", [90, 180, 70, 255]);
+    let resA = api
+        .getCompositeImage(CompositeParams {
+            skinRoot: rootA,
+            skinName: "sameSkin".into(),
+            orientation: Orientation::Front,
+            expressionIndex: 0,
+            headVariant: None,
+            isRight: false,
+            timeSec: 0.0,
+        })
+        .expect("sameSkin rootA");
+    assert_eq!(pixelAt(&resA, 50 + 1, 50 - 11), [90, 180, 70, 255]);
+
+    let sameBBody = tmpB.path().join("sameSkin").join("Body");
+    fs::create_dir_all(&sameBBody).unwrap();
+    writeTinyPng(&sameBBody.join("duneUpArm.png"), [10, 10, 255, 255]);
+    let resB = api
+        .getCompositeImage(CompositeParams {
+            skinRoot: rootB,
+            skinName: "sameSkin".into(),
+            orientation: Orientation::Front,
+            expressionIndex: 0,
+            headVariant: None,
+            isRight: false,
+            timeSec: 0.0,
+        })
+        .expect("sameSkin rootB");
+    assert_eq!(pixelAt(&resB, 50 + 3, 50 - 8), [10, 10, 255, 255], "different skinRoot must not read another root session");
+}

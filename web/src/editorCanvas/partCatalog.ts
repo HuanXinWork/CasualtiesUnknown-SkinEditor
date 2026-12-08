@@ -116,9 +116,10 @@ export function categorySupportsCreate(cat: PartCategory): boolean {
 export function inferPrefix(cat: PartCategory, existingNames: string[]): string {
   if (cat === "Wings" || cat === "Blood" || cat === "Accessories") return "";
   for (const raw of existingNames) {
-    const clean = raw.replace(/^R_/, "");
-    if (clean.startsWith("milky") || clean === "mildownarm") return "milky";
-    if (clean.startsWith("dune")) return "dune";
+    const clean = raw.replace(/^R_/i, "");
+    const lower = clean.toLowerCase();
+    if (lower.startsWith("milky") || lower === "mildownarm") return "milky";
+    if (lower.startsWith("dune")) return "dune";
     const m = /^([a-z]+)[A-Z]/.exec(clean);
     if (m) return m[1];
   }
@@ -136,11 +137,18 @@ const MILKY_STEM_OVERRIDES: Record<string, string> = {
   HeadDisfigured2Healed: "milkydisfigure2healed",
 };
 
+const DUNE_ALT_LIMB_BASES = new Set(["UpArm", "DownArm", "Hand", "Thigh"]);
+
 export function buildPartFileName(prefix: string, base: string, side: "" | "F" | "B", right: boolean): string {
   const rPrefix = right ? "R_" : "";
   if (prefix === "milky") {
     const stem = MILKY_STEM_OVERRIDES[base] ?? `milky${base.toLowerCase()}`;
     return `${rPrefix}${stem}${side}`;
+  }
+  if (prefix === "dune" && DUNE_ALT_LIMB_BASES.has(base)) {
+    // Dune 四肢前侧直接沿用无后缀原名（如 duneUpArm），后侧遵循原生 `*Alt` 命名（如 duneUpArmAlt）。
+    const sideSuffix = side === "B" ? "Alt" : "";
+    return `${rPrefix}dune${base}${sideSuffix}`;
   }
   return `${rPrefix}${prefix}${base}${side}`;
 }
@@ -153,8 +161,33 @@ export function partAllComboNames(def: PartDef, prefix: string): string[] {
   return out;
 }
 
+/** 判断指定 (side, right) 组合是否已存在（大小写无关；四肢 B 侧对任意前缀双向视 `*Alt` 与 `*B` 为已创建，防止互抢）。 */
+export function isPartComboExisting(
+  prefix: string,
+  base: string,
+  side: "" | "F" | "B",
+  right: boolean,
+  existingLower: Set<string>,
+): boolean {
+  const primary = buildPartFileName(prefix, base, side, right).toLowerCase();
+  if (existingLower.has(primary)) return true;
+  if (side === "B" && DUNE_ALT_LIMB_BASES.has(base)) {
+    const stemBase = buildPartFileName(prefix, base, "", right).toLowerCase();
+    if (existingLower.has(`${stemBase}alt`) || existingLower.has(`${stemBase}b`)) return true;
+  }
+  return false;
+}
+
 export function isPartFullyCreated(def: PartDef, prefix: string, existing: Set<string>): boolean {
-  return partAllComboNames(def, prefix).every((n) => existing.has(n));
+  const existingLower = new Set(Array.from(existing, (n) => n.toLowerCase()));
+  const sides: Array<"" | "F" | "B"> = def.fb ? ["F", "B"] : [""];
+  const rights: boolean[] = def.lr ? [false, true] : [false];
+  for (const s of sides) {
+    for (const r of rights) {
+      if (!isPartComboExisting(prefix, def.base, s, r, existingLower)) return false;
+    }
+  }
+  return true;
 }
 
 export function categoryFullyCreated(cat: PartCategory, existingNames: string[]): boolean {

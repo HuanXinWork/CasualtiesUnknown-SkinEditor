@@ -352,14 +352,21 @@ pub(super) fn createSidePart(
             message: format!("source PNG not found: {}", src.display()),
         });
     }
-    let sideName = format!("{}{}", params.partName, params.side);
-    let dst = catDir.join(format!("{}.png", sideName));
-    if dst.exists() {
+    let sideName = sidePartFileName(&params.partName, &params.side);
+    let mut conflictTargets = vec![sideName.clone()];
+    if params.side == "B" {
+        // B 侧双向检查 `*Alt` 与 `*B`（大小写无关），防止已有旧后缀时再拆另一后缀互抢。
+        let alt = format!("{}Alt", params.partName);
+        let b = format!("{}B", params.partName);
+        conflictTargets.push(if sideName == alt { b } else { alt });
+    }
+    if let Some(existing) = findExistingPngIgnoreCase(&catDir, &conflictTargets) {
         return Err(ApiError {
             code: "side_part_exists".into(),
-            message: format!("side PNG already exists: {}", dst.display()),
+            message: format!("side PNG already exists: {}", existing.display()),
         });
     }
+    let dst = catDir.join(format!("{}.png", sideName));
     std::fs::copy(&src, &dst).map_err(|e| ApiError {
         code: "io_failed".into(),
         message: format!("copy {} -> {} failed: {}", src.display(), dst.display(), e),
@@ -703,9 +710,55 @@ fn appendAccessoryEntryFromTemplate(skinDir: &Path, accessoryId: &str) -> Result
     accessories::saveAccessories(&path, &list)
 }
 
-fn isSideSplittablePartName(partName: &str) -> bool {
+/// 大小写无关探测目录下是否存在目标 stem 的 `.png`，兼容区分大小写文件系统与 `*Alt`/`*B` 冲突拦截。
+fn findExistingPngIgnoreCase(catDir: &Path, targetStems: &[String]) -> Option<std::path::PathBuf> {
+    for stem in targetStems {
+        let exact = catDir.join(format!("{}.png", stem));
+        if exact.exists() {
+            return Some(exact);
+        }
+    }
+    let rd = std::fs::read_dir(catDir).ok()?;
+    for e in rd.flatten() {
+        let p = e.path();
+        if !p.is_file() {
+            continue;
+        }
+        let Some(fname) = p.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !fname.to_ascii_lowercase().ends_with(".png") {
+            continue;
+        }
+        let Some(stem) = Path::new(fname).file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if targetStems.iter().any(|t| stem.eq_ignore_ascii_case(t)) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// 计算拆分前/后侧变体的目标部件名：Dune 四肢后侧遵循原生 `*Alt` 命名，其余沿用 `*F`/`*B`。
+pub(super) fn sidePartFileName(partName: &str, side: &str) -> String {
+    if side == "B" {
+        let bare = partName.strip_prefix("R_").unwrap_or(partName);
+        const DUNE_ALT_PARTS: &[&str] = &["duneuparm", "dunedownarm", "dunehand", "dunethigh"];
+        if DUNE_ALT_PARTS
+            .iter()
+            .any(|p| bare.eq_ignore_ascii_case(p))
+        {
+            return format!("{}Alt", partName);
+        }
+    }
+    format!("{}{}", partName, side)
+}
+
+pub(super) fn isSideSplittablePartName(partName: &str) -> bool {
     let lower = partName.to_ascii_lowercase();
-    if lower.ends_with("handf") || lower.ends_with("handb") {
+    // 已是后侧 `*Alt` 或 `HandF`/`HandB` 变体时拒绝再次拆分，避免生成双重后缀。
+    if lower.ends_with("alt") || lower.ends_with("handf") || lower.ends_with("handb") {
         return false;
     }
     const SHARED_SUFFIXES: &[&str] = &[
@@ -715,6 +768,7 @@ fn isSideSplittablePartName(partName: &str) -> bool {
         "headback",
         "uparm",
         "downarm",
+        "hand",
         "mildownarm",
         "milkytorso",
         "thigh",

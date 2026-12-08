@@ -379,6 +379,176 @@ fn createSidePartAndOrientationPartInheritBaseSizes() {
 }
 
 #[test]
+fn createSidePartUsesDuneAltNamingAndGuardsAltSuffix() {
+    let tmp = TempDir::new("dune_side_split");
+    let skinRoot = tmp.path().to_string_lossy().into_owned();
+    let skinDir = tmp.path().join("dune1");
+    let bodyDir = skinDir.join("Body");
+
+    // 仅预置源部件与其 `baseSizes`，不预写入任何目标侧向条目，确保真正测到继承逻辑。
+    for (name, bw, bh) in [
+        ("duneUpArm", 8, 12),
+        ("duneDownArm", 12, 14),
+        ("duneHand", 6, 12),
+        ("R_duneThigh", 10, 15),
+        ("duneCrus", 8, 10),
+        ("experimentUpArm", 8, 12),
+        ("experimentHandF", 6, 12),
+    ] {
+        writeSolidPng(&bodyDir.join(format!("{}.png", name)), bw * 2, bh * 2, [255, 255, 255, 255]);
+        baseSizes::upsert(&skinDir, &format!("Body/{}", name), bw, bh).unwrap();
+    }
+    assert!(baseSizes::load(&skinDir).get("Body/duneUpArmAlt").is_none());
+
+    let api = CoreApi::new();
+    let cases = [
+        ("duneUpArm", "B", "duneUpArmAlt", (8, 12)),
+        ("duneDownArm", "B", "duneDownArmAlt", (12, 14)),
+        ("duneHand", "B", "duneHandAlt", (6, 12)),
+        ("R_duneThigh", "B", "R_duneThighAlt", (10, 15)),
+        ("duneCrus", "B", "duneCrusB", (8, 10)),
+        ("experimentUpArm", "B", "experimentUpArmB", (8, 12)),
+        ("duneHand", "F", "duneHandF", (6, 12)),
+    ];
+
+    for (src, side, expected, expectedBase) in cases {
+        let res = api
+            .createSidePart(CreateSidePartParams {
+                skinRoot: skinRoot.clone(),
+                skinName: "dune1".into(),
+                category: PartCategory::Body,
+                partName: src.into(),
+                side: side.into(),
+            })
+            .unwrap_or_else(|e| panic!("split {} ({}) failed: {:?}", src, side, e));
+        assert_eq!(res.sidePartName, expected);
+        assert!(bodyDir.join(format!("{}.png", expected)).is_file());
+        assert_eq!(
+            baseSizes::load(&skinDir).get(&format!("Body/{}", expected)),
+            Some(expectedBase)
+        );
+    }
+
+    // `duneUpArmAlt` 已存在时再次对 `duneUpArm` 拆 B 必须返回 `side_part_exists`。
+    let dupErr = api
+        .createSidePart(CreateSidePartParams {
+            skinRoot: skinRoot.clone(),
+            skinName: "dune1".into(),
+            category: PartCategory::Body,
+            partName: "duneUpArm".into(),
+            side: "B".into(),
+        })
+        .unwrap_err();
+    assert_eq!(dupErr.code, "side_part_exists");
+
+    // 显式拦截以 `alt` 结尾及 `handf`/`handb` 名称，允许无侧后缀的 `Hand`。
+    assert!(!partManage::isSideSplittablePartName("duneUpArmAlt"));
+    assert!(!partManage::isSideSplittablePartName("R_duneThighAlt"));
+    assert!(!partManage::isSideSplittablePartName("experimentHandF"));
+    assert!(!partManage::isSideSplittablePartName("milkyhandb"));
+    assert!(partManage::isSideSplittablePartName("duneHand"));
+    assert!(partManage::isSideSplittablePartName("experimentHand"));
+    assert!(partManage::isSideSplittablePartName("Hand"));
+    assert_eq!(partManage::sidePartFileName("DuneUpArm", "B"), "DuneUpArmAlt");
+
+    let altErr = api
+        .createSidePart(CreateSidePartParams {
+            skinRoot,
+            skinName: "dune1".into(),
+            category: PartCategory::Body,
+            partName: "duneUpArmAlt".into(),
+            side: "F".into(),
+        })
+        .unwrap_err();
+    assert_eq!(altErr.code, "not_splittable");
+}
+
+#[test]
+fn createSidePartBlocksAltAndBCrossConflictAndHandAltFallsBackToRightB() {
+    let tmp = TempDir::new("alt_b_conflict");
+    let skinRoot = tmp.path().to_string_lossy().into_owned();
+    let api = CoreApi::new();
+
+    // 1. 已有 duneUpArmB 时对 duneUpArm 拆 B 必须返回 side_part_exists；已有 experimentUpArmAlt 时对 experimentUpArm 拆 B 同理。
+    let bodyDir = tmp.path().join("conflictSkin").join("Body");
+    writeSolidPng(&bodyDir.join("duneUpArm.png"), 8, 12, [255, 255, 255, 255]);
+    writeSolidPng(&bodyDir.join("duneUpArmB.png"), 8, 12, [200, 200, 200, 255]);
+    writeSolidPng(&bodyDir.join("experimentUpArm.png"), 8, 12, [255, 255, 255, 255]);
+    writeSolidPng(&bodyDir.join("experimentUpArmAlt.png"), 8, 12, [200, 200, 200, 255]);
+
+    let duneConflict = api
+        .createSidePart(CreateSidePartParams {
+            skinRoot: skinRoot.clone(),
+            skinName: "conflictSkin".into(),
+            category: PartCategory::Body,
+            partName: "duneUpArm".into(),
+            side: "B".into(),
+        })
+        .unwrap_err();
+    assert_eq!(duneConflict.code, "side_part_exists");
+
+    let expConflict = api
+        .createSidePart(CreateSidePartParams {
+            skinRoot: skinRoot.clone(),
+            skinName: "conflictSkin".into(),
+            category: PartCategory::Body,
+            partName: "experimentUpArm".into(),
+            side: "B".into(),
+        })
+        .unwrap_err();
+    assert_eq!(expConflict.code, "side_part_exists");
+
+    // 2. 仅有 duneHandAlt + R_duneHandB 时，朝右命中 R_duneHandB；补齐 R_duneHandAlt 后 R_duneHandAlt 优先。
+    let handDir = tmp.path().join("handRightB").join("Body");
+    writeSolidPng(&handDir.join("duneHandAlt.png"), 1, 1, [0, 255, 0, 255]);
+    writeSolidPng(&handDir.join("R_duneHandB.png"), 1, 1, [255, 128, 0, 255]);
+
+    let pxAt = |r: &CompositeResult, x: u32, y: u32| -> [u8; 4] {
+        let i = ((y * r.width + x) as usize) * 4;
+        [r.pixels[i], r.pixels[i + 1], r.pixels[i + 2], r.pixels[i + 3]]
+    };
+    let rightB = api
+        .getCompositeImage(CompositeParams {
+            skinRoot: skinRoot.clone(),
+            skinName: "handRightB".into(),
+            orientation: crate::assemblyTable::Orientation::Front,
+            expressionIndex: 0,
+            headVariant: None,
+            isRight: true,
+            timeSec: 0.0,
+        })
+        .expect("rightB");
+    assert_eq!(pxAt(&rightB, 50 - 1, 50 + 2), [255, 128, 0, 255]);
+
+    let leftAlt = api
+        .getCompositeImage(CompositeParams {
+            skinRoot: skinRoot.clone(),
+            skinName: "handRightB".into(),
+            orientation: crate::assemblyTable::Orientation::Front,
+            expressionIndex: 0,
+            headVariant: None,
+            isRight: false,
+            timeSec: 0.0,
+        })
+        .expect("leftAlt");
+    assert_eq!(pxAt(&leftAlt, 50 - 1, 50 + 2), [0, 255, 0, 255]);
+
+    writeSolidPng(&handDir.join("R_duneHandAlt.png"), 1, 1, [0, 200, 255, 255]);
+    let rightAlt = api
+        .getCompositeImage(CompositeParams {
+            skinRoot,
+            skinName: "handRightB".into(),
+            orientation: crate::assemblyTable::Orientation::Front,
+            expressionIndex: 0,
+            headVariant: None,
+            isRight: true,
+            timeSec: 0.0,
+        })
+        .expect("rightAlt");
+    assert_eq!(pxAt(&rightAlt, 50 - 1, 50 + 2), [0, 200, 255, 255]);
+}
+
+#[test]
 fn loadPartImageFallsBackToMainPngWhenSidecarStale() {
     let tmp = TempDir::new("stale_sidecar");
     let skinRoot = tmp.path().to_string_lossy().into_owned();

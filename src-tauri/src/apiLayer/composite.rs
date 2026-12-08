@@ -100,8 +100,13 @@ pub(super) fn renderComposite(
         let rotation = resolveWingRot(entry, ovr);
         let baseEntry = baseSizesMap.get(&baseSizes::keyFor("Wings", &entry.partName));
         let rawDim = {
-            let key = partIdKey(&params.skinName, entry.category, &entry.partName);
-            if let Some(session) = sessions.get(&key) {
+            if let Some(session) = findSessionForPart(
+                sessions,
+                &skinDir,
+                &params.skinName,
+                entry.category,
+                &entry.partName,
+            ) {
                 Some((session.state.width, session.state.height))
             } else {
                 let pngPath = skinDir
@@ -471,6 +476,71 @@ fn variantMatches(
     true
 }
 
+/// 在当前 `skinDir` 与分类下查找内存会话：先精确键命中，再按大小写无关回退，杜绝跨 `skinRoot` 同名皮肤串图。
+fn findSessionForPart<'a>(
+    sessions: &'a HashMap<String, PartSession>,
+    skinDir: &Path,
+    skinName: &str,
+    category: PartCategory,
+    partName: &str,
+) -> Option<&'a PartSession> {
+    let exactKey = partIdKey(skinName, category, partName);
+    if let Some(session) = sessions.get(&exactKey).filter(|s| s.skinDir == skinDir) {
+        return Some(session);
+    }
+    let prefix = format!("{}::{}::", skinName, categoryDir(category));
+    sessions.iter().find_map(|(k, s)| {
+        if s.skinDir != skinDir {
+            return None;
+        }
+        k.strip_prefix(&prefix)
+            .filter(|stem| stem.eq_ignore_ascii_case(partName))
+            .map(|_| s)
+    })
+}
+
+fn matchStemForDefaultName(defaultName: &str, stems: &[String]) -> Option<String> {
+    // 优先精确匹配，再做大小写无关命中（保证 Windows 下 `experimenteyelockedin` 也能命中内存会话键）。
+    if stems.iter().any(|s| s == defaultName) {
+        return Some(defaultName.to_string());
+    }
+    if let Some(hit) = stems.iter().find(|s| s.eq_ignore_ascii_case(defaultName)) {
+        return Some(hit.clone());
+    }
+    let lemma = defaultName.strip_prefix("experiment")?;
+    if lemma.is_empty() {
+        return None;
+    }
+    let aliases: &[&str] = match lemma {
+        "UpTorso" => &["milkytorso", "experimenttorso"],
+        "DownTorso" => &["milkydowntorso"],
+        "DownArm" => &["mildownarm"],
+        "HandF" => &["experimentHand", "duneHand", "milkyhandf", "Hand"],
+        "HandB" => &["experimentHandAlt", "experimentHand", "duneHandAlt", "duneHand", "milkyhandb", "HandAlt", "Hand"],
+        "HeadBackMouth" => &["experimentHeadMouth", "experimentheadbackmouthopen", "milkyheadbackmouthopen", "duneHeadMouth"],
+        "HeadBackMouthMini" => &["experimentHeadMouthHalf", "experimentheadbackmouthhalfopen", "milkyheadbackmouthhalfopen", "duneHeadMouthHalf"],
+        "HeadDisfigured1" => &["experimentDisfigured", "experimentdisfigure1", "milkydisfigure1", "duneDisfigured"],
+        "HeadDisfigured1Healed" => &["experimentDisfiguredHealed", "experimentdisfigure1healed", "milkydisfigure1healed", "duneDisfiguredHealed"],
+        "HeadDisfigured2" => &["experimentdisfigure2", "milkydisfigure2", "experimentDisfigured", "duneDisfigured"],
+        "HeadDisfigured2Healed" => &["experimentdisfigure2healed", "milkydisfigure2healed", "experimentDisfiguredHealed", "duneDisfiguredHealed"],
+        "HeadDisfigured3" => &["experimentdisfigure2", "milkydisfigure2", "experimentdisfigure1", "milkydisfigure1", "experimentDisfigured", "duneDisfigured"],
+        "HeadDisfigured3Healed" => &["experimentdisfigure2healed", "milkydisfigure2healed", "experimentdisfigure1healed", "milkydisfigure1healed", "experimentDisfiguredHealed", "duneDisfiguredHealed"],
+        "EyeClosed" => &["experimentEyesClosed", "duneEyesClosed"],
+        "EyeHalfClosed" => &["experimentEyesHalfClosed", "duneEyesHalfClosed"],
+        _ => &[],
+    };
+    for alias in aliases {
+        if let Some(hit) = stems.iter().find(|s| s.eq_ignore_ascii_case(alias)) {
+            return Some(hit.clone());
+        }
+    }
+    let lemmaLower = lemma.to_ascii_lowercase();
+    stems
+        .iter()
+        .find(|s| s.to_ascii_lowercase().ends_with(&lemmaLower))
+        .cloned()
+}
+
 /// 当默认 `experiment*` 贴图不存在时，按大小写无关、跨角色别名与词根回退匹配真实贴图名。
 pub(super) fn resolveActualPartName(
     skinDir: &Path,
@@ -479,16 +549,21 @@ pub(super) fn resolveActualPartName(
     sessions: &HashMap<String, PartSession>,
     skinName: &str,
 ) -> String {
-    let catDirName = categoryDir(category);
-    let directKey = partIdKey(skinName, category, defaultName);
-    if sessions.contains_key(&directKey) {
-        return defaultName.to_string();
+    if let Some(session) = findSessionForPart(sessions, skinDir, skinName, category, defaultName) {
+        return session.partName.clone();
     }
 
+    let catDirName = categoryDir(category);
     let mut stems: Vec<String> = Vec::new();
-    let sessionPrefix = format!("{}/{}/", skinName, catDirName);
-    for key in sessions.keys() {
+    let mut allStems: Vec<String> = Vec::new();
+    // 与 `partIdKey`（`{skinName}::{catDir}::{partName}`）对齐且校验 `skinDir`，防止同名皮肤跨根目录串图。
+    let sessionPrefix = format!("{}::{}::", skinName, catDirName);
+    for (key, session) in sessions {
+        if session.skinDir != skinDir {
+            continue;
+        }
         if let Some(stem) = key.strip_prefix(&sessionPrefix) {
+            allStems.push(stem.to_string());
             if !stem.starts_with("R_") {
                 stems.push(stem.to_string());
             }
@@ -511,6 +586,7 @@ pub(super) fn resolveActualPartName(
             let Some(stem) = Path::new(fname).file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
+            allStems.push(stem.to_string());
             if !stem.starts_with("R_") {
                 stems.push(stem.to_string());
             }
@@ -518,135 +594,63 @@ pub(super) fn resolveActualPartName(
     }
     stems.sort();
     stems.dedup();
-
-    // 优先精确匹配，再做大小写无关命中（保证 Windows 下 `experimenteyelockedin` 也能命中内存会话键）。
-    if stems.iter().any(|s| s == defaultName) {
-        return defaultName.to_string();
-    }
-    if let Some(hit) = stems.iter().find(|s| s.eq_ignore_ascii_case(defaultName)) {
-        return hit.clone();
+    if let Some(hit) = matchStemForDefaultName(defaultName, &stems) {
+        return hit;
     }
 
-    let Some(lemma) = defaultName.strip_prefix("experiment") else {
-        return defaultName.to_string();
-    };
-    if lemma.is_empty() {
-        return defaultName.to_string();
-    }
-
-    let aliases: &[&str] = match lemma {
-        "UpTorso" => &["milkytorso", "experimenttorso"],
-        "DownTorso" => &["milkydowntorso"],
-        "DownArm" => &["mildownarm"],
-        "HandF" => &["experimentHand", "duneHand", "milkyhandf", "Hand"],
-        "HandB" => &[
-            "experimentHandAlt",
-            "experimentHand",
-            "duneHandAlt",
-            "duneHand",
-            "milkyhandb",
-            "HandAlt",
-            "Hand",
-        ],
-        "HeadBackMouth" => &[
-            "experimentHeadMouth",
-            "experimentheadbackmouthopen",
-            "milkyheadbackmouthopen",
-            "duneHeadMouth",
-        ],
-        "HeadBackMouthMini" => &[
-            "experimentHeadMouthHalf",
-            "experimentheadbackmouthhalfopen",
-            "milkyheadbackmouthhalfopen",
-            "duneHeadMouthHalf",
-        ],
-        "HeadDisfigured1" => &[
-            "experimentDisfigured",
-            "experimentdisfigure1",
-            "milkydisfigure1",
-            "duneDisfigured",
-        ],
-        "HeadDisfigured1Healed" => &[
-            "experimentDisfiguredHealed",
-            "experimentdisfigure1healed",
-            "milkydisfigure1healed",
-            "duneDisfiguredHealed",
-        ],
-        "HeadDisfigured2" => &[
-            "experimentdisfigure2",
-            "milkydisfigure2",
-            "experimentDisfigured",
-            "duneDisfigured",
-        ],
-        "HeadDisfigured2Healed" => &[
-            "experimentdisfigure2healed",
-            "milkydisfigure2healed",
-            "experimentDisfiguredHealed",
-            "duneDisfiguredHealed",
-        ],
-        "HeadDisfigured3" => &[
-            "experimentdisfigure2",
-            "milkydisfigure2",
-            "experimentdisfigure1",
-            "milkydisfigure1",
-            "experimentDisfigured",
-            "duneDisfigured",
-        ],
-        "HeadDisfigured3Healed" => &[
-            "experimentdisfigure2healed",
-            "milkydisfigure2healed",
-            "experimentdisfigure1healed",
-            "milkydisfigure1healed",
-            "experimentDisfiguredHealed",
-            "duneDisfiguredHealed",
-        ],
-        "EyeClosed" => &["experimentEyesClosed", "duneEyesClosed"],
-        "EyeHalfClosed" => &["experimentEyesHalfClosed", "duneEyesHalfClosed"],
-        _ => &[],
-    };
-    for alias in aliases {
-        if let Some(hit) = stems.iter().find(|s| s.eq_ignore_ascii_case(alias)) {
-            return hit.clone();
+    // 兜底：当磁盘/会话仅存在 `R_*`、`*Alt` 或单侧 `*F`/`*B` 时，剥离前后缀推导基名供后续 `pickPartPixels` 命中。
+    let mut derived: Vec<String> = Vec::new();
+    for s in &allStems {
+        let noOrient = s.strip_prefix("R_").unwrap_or(s);
+        if noOrient != s {
+            derived.push(noOrient.to_string());
+        }
+        if noOrient.len() > 3
+            && noOrient.is_char_boundary(noOrient.len() - 3)
+            && noOrient[noOrient.len() - 3..].eq_ignore_ascii_case("alt")
+        {
+            derived.push(noOrient[..noOrient.len() - 3].to_string());
+        } else if noOrient.len() > 1 && (noOrient.ends_with('F') || noOrient.ends_with('B')) {
+            derived.push(noOrient[..noOrient.len() - 1].to_string());
         }
     }
-    let lemmaLower = lemma.to_ascii_lowercase();
-    if let Some(hit) = stems
-        .iter()
-        .find(|s| s.to_ascii_lowercase().ends_with(&lemmaLower))
-    {
-        return hit.clone();
-    }
-    defaultName.to_string()
+    derived.sort();
+    derived.dedup();
+    matchStemForDefaultName(defaultName, &derived).unwrap_or_else(|| defaultName.to_string())
 }
 
 pub(super) fn sidedCandidateNames(actualBase: &str, side: char) -> Vec<String> {
     if side != 'F' && side != 'B' {
         return Vec::new();
     }
-    const ALT_SUFFIXES: &[&str] = &["UpArm", "DownArm", "Hand", "Thigh"];
-    const SHARED_SUFFIXES: &[&str] = &[
-        "UpArm",
-        "DownArm",
-        "Thigh",
-        "Crus",
-        "Foot",
-        "UpTorso",
-        "DownTorso",
-        "Head",
-        "HeadBack",
-        "Tail",
-        "mildownarm",
-        "milkytorso",
-        "experimenttorso",
-    ];
     let lower = actualBase.to_ascii_lowercase();
-    let supportsAlt = side == 'B'
-        && ALT_SUFFIXES
-            .iter()
-            .any(|l| lower.ends_with(&l.to_ascii_lowercase()));
-    let supportsSide = SHARED_SUFFIXES
-        .iter()
-        .any(|s| lower.ends_with(&s.to_ascii_lowercase()));
+    // B 侧命中 `*Alt` 基名（如 `duneHandAlt`）时，把原名置于首位并补剥 `Alt` 换 `B` 备选，
+    // 确保 `pickPartPixels` 按 `R_*Alt > R_*B > *Alt > *B` 顺序探测。
+    if side == 'B'
+        && lower.ends_with("alt")
+        && actualBase.len() > 3
+        && actualBase.is_char_boundary(actualBase.len() - 3)
+    {
+        let stem = &actualBase[..actualBase.len() - 3];
+        return vec![actualBase.to_string(), format!("{}B", stem)];
+    }
+    // 已带侧向后缀（`*Alt`、`HandF`/`HandB` 或大写 `F`/`B`）时不再重复拼接，防止生成 `duneHandFF`。
+    if actualBase.ends_with('F')
+        || actualBase.ends_with('B')
+        || lower.ends_with("alt")
+        || lower.ends_with("handf")
+        || lower.ends_with("handb")
+    {
+        return Vec::new();
+    }
+    const ALT_SUFFIXES: &[&str] = &["uparm", "downarm", "hand", "thigh"];
+    const SHARED_SUFFIXES: &[&str] = &[
+        "uparm", "downarm", "hand", "thigh", "crus", "foot",
+        "uptorso", "downtorso", "head", "headback", "tail",
+        "mildownarm", "milkytorso", "experimenttorso",
+    ];
+    let supportsAlt = side == 'B' && ALT_SUFFIXES.iter().any(|l| lower.ends_with(l));
+    let supportsSide = SHARED_SUFFIXES.iter().any(|s| lower.ends_with(s));
 
     let mut out = Vec::with_capacity(2);
     if supportsAlt && lower.starts_with("dune") {
@@ -665,6 +669,34 @@ pub(super) fn sidedCandidateNames(actualBase: &str, side: char) -> Vec<String> {
     out
 }
 
+/// 磁盘查找目标 `.png`：先走精确路径，未命中时按大小写无关扫描目录（保障 macOS/Linux 大小写敏感 FS 不漏读）。
+fn findDiskPng(catDir: &Path, name: &str) -> Option<(String, std::path::PathBuf)> {
+    let exact = catDir.join(format!("{}.png", name));
+    if exact.exists() {
+        return Some((name.to_string(), exact));
+    }
+    let rd = std::fs::read_dir(catDir).ok()?;
+    for e in rd.flatten() {
+        let p = e.path();
+        if !p.is_file() {
+            continue;
+        }
+        let Some(fname) = p.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !fname.to_ascii_lowercase().ends_with(".png") {
+            continue;
+        }
+        let Some(stem) = Path::new(fname).file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if stem.eq_ignore_ascii_case(name) {
+            return Some((stem.to_string(), p));
+        }
+    }
+    None
+}
+
 /// 按 `R_<sided...> -> R_<base> -> <sided...> -> <base>` 优先级依次查询内存会话与磁盘 PNG，并返回实际命中的部件名。
 pub(super) fn pickPartPixels(
     sessions: &HashMap<String, PartSession>,
@@ -675,33 +707,36 @@ pub(super) fn pickPartPixels(
     sided: &[String],
     isRight: bool,
 ) -> Option<(String, u32, u32, Vec<u8>)> {
+    let pushUnique = |vec: &mut Vec<String>, item: String| {
+        if !vec.iter().any(|x| x == &item) {
+            vec.push(item);
+        }
+    };
     let mut candidates: Vec<String> = Vec::with_capacity(sided.len() * 2 + 2);
     if isRight {
         for s in sided {
-            candidates.push(format!("R_{}", s));
+            pushUnique(&mut candidates, format!("R_{}", s));
         }
-        candidates.push(format!("R_{}", basePart));
+        pushUnique(&mut candidates, format!("R_{}", basePart));
     }
     for s in sided {
-        candidates.push(s.clone());
+        pushUnique(&mut candidates, s.clone());
     }
-    candidates.push(basePart.to_string());
+    pushUnique(&mut candidates, basePart.to_string());
 
-    let catDirName = categoryDir(category);
+    let catDir = skinDir.join(categoryDir(category));
     for name in candidates {
-        let key = partIdKey(skinName, category, &name);
-        if let Some(session) = sessions.get(&key) {
+        if let Some(session) = findSessionForPart(sessions, skinDir, skinName, category, &name) {
             return Some((
-                name,
+                session.partName.clone(),
                 session.state.width,
                 session.state.height,
                 imageOps::flatten(&session.state),
             ));
         }
-        let png = skinDir.join(catDirName).join(format!("{}.png", name));
-        if png.exists() {
+        if let Some((actualName, png)) = findDiskPng(&catDir, &name) {
             if let Ok(d) = skinLoader::decodePart(&png) {
-                return Some((name, d.width, d.height, d.pixels));
+                return Some((actualName, d.width, d.height, d.pixels));
             }
         }
     }
